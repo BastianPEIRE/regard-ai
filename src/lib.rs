@@ -1,7 +1,9 @@
 pub mod analyze;
 pub mod db;
+pub mod diff;
 pub mod extract;
 pub mod git;
 pub mod lock;
+pub mod report;
 pub mod snapshot;
 pub mod store;

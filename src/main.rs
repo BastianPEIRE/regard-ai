@@ -1,4 +1,8 @@
-use std::{path::Path, time::Duration};
+use std::{
+    io::{self, ErrorKind, Write},
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -7,6 +11,7 @@ use regardcode::{
     db,
     git::Repo,
     lock::Lock,
+    report,
 };
 
 /// Suit les modifications faites par un LLM dans un dépôt Git.
@@ -55,15 +60,23 @@ fn main() -> Result<()> {
                 agent: agent.filter(not_empty),
                 session: session.filter(not_empty),
             };
-            match analyze::run(&repo, &mut conn, &options)? {
+            let text = match analyze::run(&repo, &mut conn, &options)? {
                 Outcome::Unchanged { previous } => {
-                    println!("Aucun changement depuis l'analyse #{previous}.");
+                    format!("Aucun changement depuis l'analyse #{previous}.\n")
                 }
                 Outcome::Recorded(recorded) => {
-                    println!("Analyse #{} enregistrée.", recorded.id);
+                    report::render(&conn, recorded.id, recorded.previous)?
                 }
-            }
-            Ok(())
+            };
+            print(&text)
         }
+    }
+}
+
+/// Un lecteur qui ferme tôt, comme `head`, n'est pas une erreur.
+fn print(text: &str) -> Result<()> {
+    match io::stdout().write_all(text.as_bytes()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
     }
 }
