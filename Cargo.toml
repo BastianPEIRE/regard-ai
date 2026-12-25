@@ -1,0 +1,14 @@
+[package]
+name = "regardcode"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Suit les modifications faites par un LLM et l'architecture d'un dépôt"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

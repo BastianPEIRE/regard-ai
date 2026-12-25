@@ -1,0 +1,55 @@
+use std::{path::Path, time::Duration};
+
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand};
+use regardcode::{db, git::Repo, lock::Lock};
+
+/// Suit les modifications faites par un LLM dans un dépôt Git.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Analyse le dépôt courant et affiche les changements depuis la dernière analyse.
+    Analyze {
+        /// Analyse même si rien n'a changé.
+        #[arg(long)]
+        force: bool,
+        /// Agent à l'origine des modifications.
+        #[arg(long, env = "REGARDCODE_AGENT")]
+        agent: Option<String>,
+        /// Session de l'agent.
+        #[arg(long, env = "REGARDCODE_SESSION")]
+        session: Option<String>,
+        #[command(flatten)]
+        lock: LockArgs,
+    },
+}
+
+#[derive(Args)]
+struct LockArgs {
+    /// Attente maximale, en secondes, si une autre commande est en cours.
+    #[arg(long, default_value_t = 60, value_name = "SECONDES")]
+    lock_timeout: u64,
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Commands::Analyze {
+            force: _,
+            agent: _,
+            session: _,
+            lock,
+        } => {
+            let repo = Repo::discover(Path::new("."))?;
+            let data = repo.data_dir()?;
+            let _lock = Lock::acquire(&data.join("lock"), Duration::from_secs(lock.lock_timeout))?;
+            let _conn = db::open(&data.join("regardcode.db"))?;
+            bail!("l'enregistrement des analyses n'est pas encore implémenté");
+        }
+    }
+}
