@@ -5,6 +5,7 @@
 
 use std::{
     fs::{File, TryLockError},
+    io::ErrorKind,
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -29,9 +30,27 @@ impl Lock {
             .write(true)
             .open(path)
             .with_context(|| format!("impossible d'ouvrir le verrou {}", path.display()))?;
+        Self::wait(file, timeout, File::try_lock)
+    }
+
+    /// Verrou partagé entre lecteurs, sans rien écrire. `None` si le fichier n'existe pas :
+    /// aucune commande n'a alors pu prendre le verrou.
+    pub fn acquire_shared(path: &Path, timeout: Duration) -> Result<Option<Self>> {
+        match File::open(path) {
+            Ok(file) => Self::wait(file, timeout, File::try_lock_shared).map(Some),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).context("impossible d'ouvrir le verrou"),
+        }
+    }
+
+    fn wait(
+        file: File,
+        timeout: Duration,
+        try_lock: impl Fn(&File) -> Result<(), TryLockError>,
+    ) -> Result<Self> {
         let start = Instant::now();
         loop {
-            match file.try_lock() {
+            match try_lock(&file) {
                 Ok(()) => return Ok(Self { _file: file }),
                 Err(TryLockError::WouldBlock) => {
                     let left = timeout.saturating_sub(start.elapsed());

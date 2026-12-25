@@ -1,15 +1,16 @@
 use std::{
     io::{self, ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use regardcode::{
     analyze::{self, Options, Outcome},
     clean,
     db::{self, Migrated, SCHEMA_VERSION},
+    export,
     fallow::{DEFAULT_TIMEOUT_SECS, Fallow},
     git::Repo,
     lock::Lock,
@@ -57,6 +58,29 @@ enum Commands {
         #[command(flatten)]
         lock: LockArgs,
     },
+    /// Décrit le dépôt pour un LLM, d'après la dernière analyse. N'écrit rien.
+    Export {
+        #[arg(long, value_enum)]
+        format: Format,
+        /// Fichiers ou dossiers à décrire. Tout le dépôt par défaut.
+        paths: Vec<PathBuf>,
+        /// Seulement ce qui a changé depuis l'analyse précédente.
+        #[arg(long)]
+        changes: bool,
+        /// Ajoute le code mort trouvé par Fallow.
+        #[arg(long)]
+        dead_code: bool,
+        #[command(flatten)]
+        lock: LockArgs,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    /// Compact, pour être lu par un LLM.
+    Md,
+    /// Sur une ligne, pour un programme.
+    Json,
 }
 
 #[derive(Args)]
@@ -93,6 +117,23 @@ fn main() -> Result<()> {
         Commands::Clean { keep, lock } => {
             let (repo, _lock, mut conn) = open(&lock)?;
             print(&report::cleaned(&clean::run(&repo, &mut conn, keep)?))
+        }
+        Commands::Export { format, paths, changes, dead_code, lock } => {
+            let repo = Repo::discover(Path::new("."))?;
+            let options = export::Options {
+                paths,
+                changes,
+                dead_code,
+                lock_timeout: Duration::from_secs(lock.lock_timeout),
+            };
+            let export = export::load(&repo, &options)?;
+            if let Some(warning) = export::markdown::stale_warning(&export) {
+                eprintln!("{warning}");
+            }
+            print(&match format {
+                Format::Md => export::markdown::render(&export),
+                Format::Json => export::json::render(&export)?,
+            })
         }
     }
 }

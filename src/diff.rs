@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 use crate::{
     extract::{CONSTANTS_SINCE, Kind, LOCAL_CONSTANTS_FIXED_IN, Symbol},
+    fallow::{Finding, Findings},
     store::{self, FileState},
 };
 
@@ -17,6 +18,16 @@ pub enum Change {
     Modified,
 }
 
+impl Change {
+    pub fn sign(self) -> char {
+        match self {
+            Self::Added => '+',
+            Self::Removed => '-',
+            Self::Modified => '~',
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct SymbolChange {
     pub change: Change,
@@ -24,6 +35,22 @@ pub struct SymbolChange {
     pub symbol: Symbol,
     pub signature: bool,
     pub body: bool,
+}
+
+impl SymbolChange {
+    /// Partie modifiée, ou `None` pour un ajout ou une suppression.
+    pub fn detail(&self) -> Option<&'static str> {
+        let constant = self.symbol.kind == Kind::Constant;
+        match (self.signature, self.body) {
+            (false, false) => None,
+            (true, true) if constant => Some("déclaration et valeur"),
+            (true, false) if constant => Some("déclaration"),
+            (false, true) if constant => Some("valeur"),
+            (true, true) => Some("signature et corps"),
+            (true, false) => Some("signature"),
+            (false, true) => Some("corps"),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +103,14 @@ pub fn analyses(conn: &Connection, old: i64, new: i64) -> Result<Vec<FileChange>
         changes.push(FileChange { change, path: path.clone(), parse_error, symbols });
     }
     Ok(changes)
+}
+
+/// Findings de `from` absents de `other`, triés par emplacement.
+pub fn missing_findings(from: &Findings, other: &Findings) -> Vec<Finding> {
+    let missing = from.iter().filter(|(id, _)| !other.contains_key(*id));
+    let mut findings: Vec<_> = missing.map(|(_, finding)| finding.clone()).collect();
+    findings.sort_by(|a, b| (&a.path, a.line, &a.rule).cmp(&(&b.path, b.line, &b.rule)));
+    findings
 }
 
 type Key = (Kind, String, u32);

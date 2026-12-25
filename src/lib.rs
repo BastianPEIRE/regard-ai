@@ -2,6 +2,7 @@ pub mod analyze;
 pub mod clean;
 pub mod db;
 pub mod diff;
+pub mod export;
 pub mod extract;
 pub mod fallow;
 pub mod git;

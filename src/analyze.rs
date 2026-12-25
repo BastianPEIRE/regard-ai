@@ -120,7 +120,7 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
 
 /// Réextrait les anciennes versions de fichiers avec l'extracteur actuel, pour que la
 /// comparaison suivante ne prenne pas ses nouveautés pour des changements du projet.
-fn upgrade_symbols(conn: &mut Connection, blobs: &mut BlobReader) -> Result<()> {
+pub(crate) fn upgrade_symbols(conn: &mut Connection, blobs: &mut BlobReader) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for old in store::outdated_file_versions(&tx, EXTRACTOR_VERSION)? {
         let symbols = if extract::is_supported(&old.path) {
