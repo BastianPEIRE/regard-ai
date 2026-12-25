@@ -31,6 +31,10 @@ impl Kind {
             Self::Method => "method",
         }
     }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Class, Self::Function, Self::Method].into_iter().find(|k| k.as_str() == text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

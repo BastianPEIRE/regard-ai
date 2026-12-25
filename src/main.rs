@@ -1,8 +1,13 @@
 use std::{path::Path, time::Duration};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-use regardcode::{db, git::Repo, lock::Lock};
+use regardcode::{
+    analyze::{self, Options, Outcome},
+    db,
+    git::Repo,
+    lock::Lock,
+};
 
 /// Suit les modifications faites par un LLM dans un dépôt Git.
 #[derive(Parser)]
@@ -39,12 +44,26 @@ struct LockArgs {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Commands::Analyze { force: _, agent: _, session: _, lock } => {
+        Commands::Analyze { force, agent, session, lock } => {
             let repo = Repo::discover(Path::new("."))?;
             let data = repo.data_dir()?;
             let _lock = Lock::acquire(&data.join("lock"), Duration::from_secs(lock.lock_timeout))?;
-            let _conn = db::open(&data.join("regardcode.db"))?;
-            bail!("l'enregistrement des analyses n'est pas encore implémenté");
+            let mut conn = db::open(&data.join("regardcode.db"))?;
+            let not_empty = |text: &String| !text.is_empty();
+            let options = Options {
+                force,
+                agent: agent.filter(not_empty),
+                session: session.filter(not_empty),
+            };
+            match analyze::run(&repo, &mut conn, &options)? {
+                Outcome::Unchanged { previous } => {
+                    println!("Aucun changement depuis l'analyse #{previous}.");
+                }
+                Outcome::Recorded(recorded) => {
+                    println!("Analyse #{} enregistrée.", recorded.id);
+                }
+            }
+            Ok(())
         }
     }
 }

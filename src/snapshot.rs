@@ -90,6 +90,12 @@ pub fn delete_ref(repo: &Repo, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Identifiants des refs `refs/regardcode/<id>` existantes.
+pub fn list_refs(repo: &Repo) -> Result<Vec<i64>> {
+    let out = run(repo.command().args(["for-each-ref", "--format=%(refname)", REF_PREFIX]))?;
+    Ok(out.lines().filter_map(|name| name.strip_prefix(REF_PREFIX)?.parse().ok()).collect())
+}
+
 /// Liste les fichiers d'un tree, sans `node_modules` ni `.next`, même s'ils sont suivis.
 pub fn list_files(repo: &Repo, tree: &str) -> Result<Vec<Entry>> {
     let out = run_bytes(repo.command().args(["ls-tree", "-r", "-z", "--full-tree", tree]))?;
