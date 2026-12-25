@@ -71,7 +71,7 @@ fn header(analysis: &Analysis) -> String {
 }
 
 /// "2026-12-25T10:00:00Z" devient "2026-12-25 10:00:00 UTC".
-fn date(rfc3339: &str) -> String {
+pub(crate) fn date(rfc3339: &str) -> String {
     rfc3339.replace('T', " ").replace('Z', " UTC")
 }
 
@@ -98,7 +98,7 @@ fn changes(files: &[FileChange]) -> String {
     }
     let mut out = String::new();
     for file in files {
-        out += &format!("{} {}\n", sign(file.change), file.path);
+        out += &format!("{} {}\n", file.change.sign(), file.path);
         for symbol in &file.symbols {
             out += &symbol_line(symbol);
         }
@@ -118,23 +118,14 @@ fn symbol_line(change: &SymbolChange) -> String {
         Kind::Method => "méthode",
         Kind::Constant => "constante",
     };
-    let constant = symbol.kind == Kind::Constant;
-    let detail = match (change.signature, change.body) {
-        (true, true) if constant => " (déclaration et valeur)",
-        (true, false) if constant => " (déclaration)",
-        (false, true) if constant => " (valeur)",
-        (true, true) => " (signature et corps)",
-        (true, false) => " (signature)",
-        (false, true) => " (corps)",
-        (false, false) => "",
-    };
+    let detail = change.detail().map(|detail| format!(" ({detail})")).unwrap_or_default();
     // Les lignes d'un symbole supprimé n'existent plus.
     let lines = match change.change {
         Change::Removed => String::new(),
         _ if symbol.start_line == symbol.end_line => format!("  l. {}", symbol.start_line),
         _ => format!("  l. {}-{}", symbol.start_line, symbol.end_line),
     };
-    format!("    {} {kind} {}{detail}{lines}\n", sign(change.change), symbol.qualified_name)
+    format!("    {} {kind} {}{detail}{lines}\n", change.change.sign(), symbol.qualified_name)
 }
 
 fn dead_code(conn: &Connection, analysis: &Analysis, previous: Option<i64>) -> Result<String> {
@@ -185,14 +176,8 @@ fn compared_dead_code(
     before: &Findings,
     previous: Option<i64>,
 ) -> String {
-    let missing_from = |from: &Findings, other: &Findings| {
-        let missing = from.iter().filter(|(id, _)| !other.contains_key(*id));
-        let mut findings: Vec<_> = missing.map(|(_, finding)| finding.clone()).collect();
-        findings.sort_by(|a, b| (&a.path, a.line, &a.rule).cmp(&(&b.path, b.line, &b.rule)));
-        findings
-    };
-    let appeared = missing_from(current, before);
-    let gone = missing_from(before, current);
+    let appeared = diff::missing_findings(current, before);
+    let gone = diff::missing_findings(before, current);
 
     let mut out = format!(
         "Code mort : +{} apparus, -{} disparus, {} au total\n",
@@ -272,14 +257,6 @@ fn warnings(files: &Files) -> String {
     out
 }
 
-fn sign(change: Change) -> char {
-    match change {
-        Change::Added => '+',
-        Change::Removed => '-',
-        Change::Modified => '~',
-    }
-}
-
 fn totals(changes: impl Iterator<Item = Change>) -> String {
     let (mut added, mut removed, mut modified) = (0, 0, 0);
     for change in changes {
@@ -292,6 +269,6 @@ fn totals(changes: impl Iterator<Item = Change>) -> String {
     format!("+{added} ajoutés, -{removed} supprimés, ~{modified} modifiés")
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(crate) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count > 1 { "s" } else { "" })
 }

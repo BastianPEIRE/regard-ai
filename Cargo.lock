@@ -785,6 +785,7 @@ dependencies = [
  "oxc_syntax",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
 ]

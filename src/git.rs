@@ -52,9 +52,14 @@ impl Repo {
         self.git_dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
-    /// Dossier de RegardCode, commun à tous les worktrees. Il est créé si besoin.
+    /// Dossier de RegardCode, commun à tous les worktrees. Il n'existe pas forcément.
+    pub fn data_path(&self) -> PathBuf {
+        self.common_dir.join("regardcode")
+    }
+
+    /// Comme [`Repo::data_path`], en créant le dossier si besoin.
     pub fn data_dir(&self) -> Result<PathBuf> {
-        let dir = self.common_dir.join("regardcode");
+        let dir = self.data_path();
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("impossible de créer {}", dir.display()))?;
         Ok(dir)

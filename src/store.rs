@@ -79,6 +79,15 @@ pub fn latest(conn: &Connection, worktree: &str) -> Result<Option<Analysis>> {
     Ok(conn.query_row(&sql, [worktree], read_analysis).optional()?)
 }
 
+/// Analyse qui précède `analysis` dans le même worktree.
+pub fn previous(conn: &Connection, analysis: &Analysis) -> Result<Option<Analysis>> {
+    let sql = format!(
+        "SELECT {ANALYSIS_COLUMNS} FROM analyses
+         WHERE worktree = ? AND id < ? ORDER BY id DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, params![analysis.worktree, analysis.id], read_analysis).optional()?)
+}
+
 /// Dernière analyse du même worktree, avant `analysis`, où Fallow a donné des résultats.
 pub fn previous_with_findings(conn: &Connection, analysis: &Analysis) -> Result<Option<Analysis>> {
     let sql = format!(

@@ -31,8 +31,9 @@ Sans Fallow, ou avec une autre version, l'analyse fonctionne mais le code mort n
 ## Utilisation
 
 ```sh
-regardcode analyze          # analyse le dépôt courant et affiche les changements
-regardcode clean --keep 5   # garde les 5 dernières analyses de chaque worktree
+regardcode analyze              # analyse le dépôt courant et affiche les changements
+regardcode export --format md   # décrit le dépôt pour un LLM
+regardcode clean --keep 5       # garde les 5 dernières analyses de chaque worktree
 ```
 
 `analyze` affiche les fichiers, classes, fonctions, méthodes et constantes ajoutés, supprimés ou
@@ -48,6 +49,25 @@ comprise. Une `const` qui contient une fonction ou une classe est suivie comme t
 | `--agent`, `--session` | Note l'origine des modifications (ou `REGARDCODE_AGENT`, `REGARDCODE_SESSION`) |
 | `--fallow-timeout` | Temps maximal accordé à Fallow, 30 s par défaut |
 | `--lock-timeout` | Attente maximale si une autre commande est en cours, 60 s par défaut |
+
+### Exporter pour un LLM
+
+`export` décrit les fichiers et leurs symboles, avec leurs lignes, d'après la dernière analyse.
+Un LLM sait ainsi quoi lire sans parcourir tout le dépôt.
+
+```sh
+regardcode export --format md                      # tout le dépôt, compact
+regardcode export --format md lib components/ui    # seulement ces fichiers ou dossiers
+regardcode export --format md --changes            # ce qui a changé depuis l'analyse précédente
+regardcode export --format json --dead-code        # avec le code mort, pour un programme
+```
+
+- Si des fichiers ont été modifiés, supprimés ou créés depuis l'analyse, l'export le dit et les
+  marque comme périmés : leurs lignes peuvent être fausses. Relance alors `regardcode analyze`.
+- Si Fallow était indisponible ou dégradé, l'export le dit. En JSON, `findings` vaut alors `null`
+  s'il n'y a aucun résultat, jamais une liste vide.
+- Le JSON contient `format_version`, augmenté à chaque changement incompatible.
+- Rien n'est écrit dans `.git` ni dans la base.
 
 ## Données enregistrées
 
