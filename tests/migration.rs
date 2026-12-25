@@ -1,7 +1,7 @@
-//! Passage du schéma 1 au schéma 2, et de l'extracteur 1 à l'extracteur 2.
+//! Passage du schéma 1 au schéma 2, et des extracteurs 1 et 2 à l'extracteur actuel.
 //!
-//! `fixtures/v1/regardcode.db` a été créée par un vrai binaire au schéma 1, avec
-//! `fixtures/v1/generate.sh`.
+//! Les bases de `fixtures/v1` et `fixtures/extractor2` ont été créées par de vrais binaires de
+//! ces versions, avec les scripts `generate.sh`.
 
 mod common;
 
@@ -237,4 +237,58 @@ fn missing_blobs_do_not_create_false_additions() {
     replace(&test, "src/config.ts", "LIMIT = 20;", "LIMIT = 30;");
     let (text, _) = analyze(&test);
     assert!(text.contains("~ constante LIMIT (valeur)"), "{text}");
+}
+
+// --- Extracteur 2 : fausses constantes dans les fonctions exportées ---
+
+/// Dépôt dont la base contient de fausses constantes. Avec `history`, l'ancien contenu existe
+/// dans Git.
+fn extractor2_repo(history: bool) -> TestRepo {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extractor2");
+    let test = TestRepo::new();
+    for path in ["src/date.tsx", "src/page.tsx"] {
+        test.write(path, &fs::read_to_string(fixture.join("project").join(path)).unwrap());
+    }
+    if history {
+        test.git(&["add", "-A"]);
+    }
+    let data = test.root.join(".git/regardcode");
+    fs::create_dir_all(&data).unwrap();
+    fs::copy(fixture.join("regardcode.db"), data.join("regardcode.db")).unwrap();
+    test
+}
+
+fn false_constants(test: &TestRepo) -> i64 {
+    let (conn, _) = db::open(&test.root.join(".git/regardcode/regardcode.db")).unwrap();
+    let sql = "SELECT count(*) FROM symbols WHERE kind = 'constant' AND parent_id IS NOT NULL";
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn extractor_3_reports_nothing_on_unchanged_files() {
+    let test = extractor2_repo(true);
+    assert_eq!(false_constants(&test), 2);
+    let (text, _) = analyze(&test);
+    assert!(text.starts_with("Analyse #2"), "{text}");
+    assert!(text.contains("Aucun contenu de fichier n'a changé."), "{text}");
+    for word in ["constante", "fonction", "+ ", "- "] {
+        assert!(!text.contains(word), "{word} : {text}");
+    }
+    assert_eq!(false_constants(&test), 0);
+    assert_eq!(analyze(&test).0, "Aucun changement depuis l'analyse #2.\n");
+}
+
+/// Même résultat si l'ancien contenu a été supprimé par `git gc`.
+#[test]
+fn extractor_3_reports_the_function_not_its_local_constant() {
+    for history in [true, false] {
+        let test = extractor2_repo(history);
+        replace(&test, "src/date.tsx", "new Date(input)", "new Date(Number(input))");
+        let (text, _) = analyze(&test);
+        let changes = &text[text.find("~ src").unwrap()..text.find("\n\nFichiers").unwrap()];
+        assert_eq!(
+            changes, "~ src/date.tsx\n    ~ fonction formatDate (corps)  l. 3-6",
+            "historique : {history}"
+        );
+    }
 }

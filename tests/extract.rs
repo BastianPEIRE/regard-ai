@@ -221,6 +221,41 @@ fn finds_top_level_constants() {
     );
 }
 
+/// Une variable locale n'est jamais une constante de premier niveau, quelle que soit la façon
+/// d'exporter la fonction.
+#[test]
+fn ignores_local_constants_of_exported_functions() {
+    let body = "{ const local = 1; const { a } = x; let b = 2; return () => { const c = 3; }; }";
+    for (source, expected) in [
+        (format!("export function f() {body}"), vec!["function f"]),
+        (format!("export async function f() {body}"), vec!["function f"]),
+        (format!("export const f = () => {body};"), vec!["function f"]),
+        (format!("export const f = function () {body};"), vec!["function f"]),
+        (format!("export const f = memo(() => {body});"), vec!["function f"]),
+        (format!("export default function f() {body}"), vec!["function f"]),
+        (format!("export default function () {body}"), vec!["function default"]),
+        (format!("export default () => {body};"), vec!["function default"]),
+        (
+            format!("export class K {{ m() {body} static {{ const s = 1; }} }}"),
+            vec!["class K", "method K.m < K"],
+        ),
+        (
+            format!("export default class {{ m() {body} }}"),
+            vec!["class default", "method default.m < default"],
+        ),
+        (
+            format!("export const api = {{ m() {body} }};"),
+            vec!["constant api", "method api.m < api"],
+        ),
+        ("export namespace N { export const inner = 1; }".to_owned(), vec![]),
+    ] {
+        assert_eq!(names(&source), expected, "{source}");
+        // La déclaration suivante reste bien de premier niveau.
+        let last = names(&format!("{source}\nexport const LAST = 1;")).pop();
+        assert_eq!(last.as_deref(), Some("constant LAST"), "{source}");
+    }
+}
+
 #[test]
 fn finds_destructured_constants() {
     assert_eq!(names("export const { GET } = create(source);"), ["constant GET"]);

@@ -12,9 +12,12 @@ use oxc_syntax::scope::ScopeFlags;
 /// À augmenter dès que l'extraction ou les hash changent : les fichiers sont alors réanalysés.
 ///
 /// - 2 : constantes de premier niveau.
-pub const EXTRACTOR_VERSION: i64 = 2;
+/// - 3 : le premier `const` local d'une fonction exportée n'est plus pris pour l'une d'elles.
+pub const EXTRACTOR_VERSION: i64 = 3;
 /// Première version qui extrait les constantes.
 pub const CONSTANTS_SINCE: i64 = 2;
+/// Avant cette version, une constante qui a un parent est une fausse constante.
+pub const LOCAL_CONSTANTS_FIXED_IN: i64 = 3;
 
 const DEFAULT_NAME: &str = "default";
 /// Appels React qui rendent la fonction reçue : elle prend le nom de la variable.
@@ -407,10 +410,15 @@ impl Extractor<'_> {
 impl<'a> Visit<'a> for Extractor<'_> {
     fn visit_program(&mut self, it: &Program<'a>) {
         for statement in &it.body {
-            self.top_level = matches!(
-                statement,
-                Statement::VariableDeclaration(_) | Statement::ExportDeclaration(_)
-            );
+            // `export function f() { const x = 1; }` est aussi un export : seule compte la
+            // nature de ce qui est exporté.
+            self.top_level = match statement {
+                Statement::VariableDeclaration(_) => true,
+                Statement::ExportDeclaration(it) => {
+                    matches!(it.declaration, Declaration::VariableDeclaration(_))
+                }
+                _ => false,
+            };
             self.visit_statement(statement);
         }
     }
