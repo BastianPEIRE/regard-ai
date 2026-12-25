@@ -146,9 +146,53 @@ fn ignores_anonymous_classes_and_bodyless_functions() {
         function over(a: any) {}
         declare function ambient(): void;
         register(class { m() { function found() {} } });
-        forwardRef(function Button() {});
+        other(function Button() {});
     "#;
     assert_eq!(names(source), ["function over", "function found", "function Button"]);
+}
+
+#[test]
+fn names_functions_wrapped_by_react() {
+    for call in ["memo", "forwardRef", "useCallback", "React.memo", "React.forwardRef"] {
+        for function in ["() => 1", "function () {}", "function Inner() {}"] {
+            let source = format!("export const Row = {call}({function});");
+            assert_eq!(names(&source), ["function Row"], "{source}");
+            let source = format!("export default {call}({function});");
+            assert_eq!(names(&source), ["function default"], "{source}");
+        }
+    }
+    let nested = "const Row = memo(React.forwardRef<A, B>(function Inner(props, ref) {}));";
+    assert_eq!(names(nested), ["function Row"]);
+    assert_eq!(names("export default memo(forwardRef(() => 1));"), ["function default"]);
+    assert_eq!(
+        names("function Page() { const go = React.useCallback(() => 1, []); }"),
+        ["function Page", "function Page.go < Page"]
+    );
+}
+
+#[test]
+fn does_not_name_other_calls() {
+    let source = r#"
+        const total = items.reduce(() => 1);
+        const value = useMemo(() => 1, []);
+        const a = other.memo(() => 1);
+        const b = memo(Row);
+        const c = memo(connect(() => 1));
+        memo(() => 1);
+        export default memo(Row);
+    "#;
+    assert_eq!(names(source), [""; 0]);
+}
+
+/// Les dépendances et la fonction de comparaison suivent le corps.
+#[test]
+fn sees_changes_after_the_body() {
+    let base = get("const f = useCallback(() => 1, [a]);", "f");
+    let deps = get("const f = useCallback(() => 1, [a, b]);", "f");
+    assert_ne!(base.signature_hash, deps.signature_hash);
+    assert_eq!(base.body_hash, deps.body_hash);
+    let source = "const Row = memo(() => 1, function same() { return true; });";
+    assert_eq!(names(source), ["function Row", "function same"]);
 }
 
 #[test]

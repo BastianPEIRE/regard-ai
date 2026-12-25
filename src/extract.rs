@@ -13,6 +13,8 @@ use oxc_syntax::scope::ScopeFlags;
 pub const EXTRACTOR_VERSION: i64 = 1;
 
 const DEFAULT_NAME: &str = "default";
+/// Appels React qui rendent la fonction reçue : elle prend le nom de la variable.
+const REACT_WRAPPERS: [&str; 3] = ["memo", "forwardRef", "useCallback"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -41,7 +43,8 @@ pub struct Symbol {
     pub ordinal: u32,
     pub start_line: u32,
     pub end_line: u32,
-    /// Tout ce qui précède le corps : nom, paramètres, types, décorateurs.
+    /// Tout ce qui entoure le corps : nom, paramètres, types, décorateurs, et ce qui suit,
+    /// comme les dépendances de `useCallback`.
     pub signature_hash: String,
     /// Corps complet, texte brut.
     pub body_hash: String,
@@ -175,6 +178,13 @@ impl Extractor<'_> {
                 }
                 self.scope.pop();
             }
+            Expression::CallExpression(call) if wraps_function(call) => {
+                let mut arguments = call.arguments.iter();
+                if let Some(function) = arguments.next().and_then(Argument::as_expression) {
+                    self.value(target, function);
+                }
+                arguments.for_each(|argument| self.visit_argument(argument));
+            }
             _ => self.visit_expression(value),
         }
     }
@@ -258,7 +268,8 @@ impl Extractor<'_> {
                 let next = ordinals.entry((found.kind, &found.qualified_name)).or_default();
                 let ordinal = *next;
                 *next += 1;
-                let signature = Span::new(found.full.start, found.body.start);
+                let before = self.text(Span::new(found.full.start, found.body.start));
+                let after = self.text(Span::new(found.body.end, found.full.end));
                 Symbol {
                     parent: found.parent,
                     kind: found.kind,
@@ -266,7 +277,7 @@ impl Extractor<'_> {
                     ordinal,
                     start_line: lines.at(found.full.start as usize),
                     end_line: lines.at(found.full.end as usize),
-                    signature_hash: hash(self.text(signature)),
+                    signature_hash: hash(&format!("{before}\0{after}")),
                     body_hash: hash(self.text(found.body)),
                     own_hash: hash(&self.own_text(found.body, children)),
                 }
@@ -371,6 +382,26 @@ impl<'a> Visit<'a> for Extractor<'_> {
             },
         }
     }
+}
+
+/// `memo(…)`, `React.forwardRef(…)`…, imbriqués ou non, autour d'une fonction.
+fn wraps_function(call: &CallExpression<'_>) -> bool {
+    let name = match &call.callee {
+        Expression::Identifier(id) => id.name.as_str(),
+        Expression::StaticMemberExpression(member) if member.object.is_specific_id("React") => {
+            member.property.name.as_str()
+        }
+        _ => return false,
+    };
+    let argument = call.arguments.first().and_then(Argument::as_expression);
+    REACT_WRAPPERS.contains(&name)
+        && match argument.map(Expression::get_inner_expression) {
+            Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) => {
+                true
+            }
+            Some(Expression::CallExpression(inner)) => wraps_function(inner),
+            _ => false,
+        }
 }
 
 /// Les décorateurs peuvent précéder le début officiel du nœud.
