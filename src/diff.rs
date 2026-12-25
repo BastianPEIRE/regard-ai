@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::{
-    extract::{CONSTANTS_SINCE, Kind, Symbol},
+    extract::{CONSTANTS_SINCE, Kind, LOCAL_CONSTANTS_FIXED_IN, Symbol},
     store::{self, FileState},
 };
 
@@ -59,11 +59,18 @@ pub fn analyses(conn: &Connection, old: i64, new: i64) -> Result<Vec<FileChange>
             _ => Change::Modified,
         };
         let mut symbols = symbols(load(before)?, load(after)?);
-        // Ancien état impossible à réextraire : ses constantes sont inconnues, pas absentes.
-        if let Some(id) = before.and_then(|state| state.file_version_id)
-            && store::extractor_version(conn, id)? < CONSTANTS_SINCE
-        {
-            symbols.retain(|s| s.change != Change::Added || s.symbol.kind != Kind::Constant);
+        // Ancien état impossible à réextraire : les défauts de son extracteur ne sont pas des
+        // changements du projet.
+        if let Some(id) = before.and_then(|state| state.file_version_id) {
+            let version = store::extractor_version(conn, id)?;
+            symbols.retain(|s| {
+                let constant = s.symbol.kind == Kind::Constant;
+                let unknown = version < CONSTANTS_SINCE && s.change == Change::Added;
+                let false_constant = version < LOCAL_CONSTANTS_FIXED_IN
+                    && s.change == Change::Removed
+                    && s.symbol.parent.is_some();
+                !(constant && (unknown || false_constant))
+            });
         }
         let parse_error = after.and_then(|state| state.parse_error.clone());
         changes.push(FileChange { change, path: path.clone(), parse_error, symbols });
@@ -102,8 +109,9 @@ pub fn symbols(old: Vec<Symbol>, new: Vec<Symbol>) -> Vec<SymbolChange> {
             None => Some((Change::Added, false, false)),
             Some(before) => {
                 let signature = before.signature_hash != symbol.signature_hash;
-                let body = before.own_hash != symbol.own_hash
-                    || (before.body_hash != symbol.body_hash && !explained.contains(&key(symbol)));
+                // Un corps identique suffit : `own_hash` dépend aussi de l'extracteur.
+                let body = before.body_hash != symbol.body_hash
+                    && (before.own_hash != symbol.own_hash || !explained.contains(&key(symbol)));
                 (signature || body).then_some((Change::Modified, signature, body))
             }
         };
