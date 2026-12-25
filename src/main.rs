@@ -8,7 +8,8 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use regardcode::{
     analyze::{self, Options, Outcome},
-    clean, db,
+    clean,
+    db::{self, Migrated, SCHEMA_VERSION},
     fallow::{DEFAULT_TIMEOUT_SECS, Fallow},
     git::Repo,
     lock::Lock,
@@ -101,7 +102,13 @@ fn open(args: &LockArgs) -> Result<(Repo, Lock, Connection)> {
     let repo = Repo::discover(Path::new("."))?;
     let data = repo.data_dir()?;
     let lock = Lock::acquire(&data.join("lock"), Duration::from_secs(args.lock_timeout))?;
-    let conn = db::open(&data.join("regardcode.db"))?;
+    let (conn, migrated) = db::open(&data.join("regardcode.db"))?;
+    if let Some(Migrated { from, backup }) = migrated {
+        eprintln!(
+            "Base mise à jour du schéma {from} au schéma {SCHEMA_VERSION}. Copie de l'ancienne : {}",
+            backup.display()
+        );
+    }
     Ok((repo, lock, conn))
 }
 

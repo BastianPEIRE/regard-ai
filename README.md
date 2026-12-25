@@ -35,9 +35,12 @@ regardcode analyze          # analyse le dépôt courant et affiche les changeme
 regardcode clean --keep 5   # garde les 5 dernières analyses de chaque worktree
 ```
 
-`analyze` affiche les fichiers, classes, fonctions et méthodes ajoutés, supprimés ou modifiés
-depuis l'analyse précédente, puis le code mort apparu et disparu. Si rien n'a changé, rien n'est
-enregistré.
+`analyze` affiche les fichiers, classes, fonctions, méthodes et constantes ajoutés, supprimés ou
+modifiés depuis l'analyse précédente, puis le code mort apparu et disparu. Si rien n'a changé,
+rien n'est enregistré.
+
+Les constantes suivies sont les `const` de premier niveau, exportées ou non, déstructuration
+comprise. Une `const` qui contient une fonction ou une classe est suivie comme telle.
 
 | Option de `analyze` | Effet |
 |---|---|
@@ -51,16 +54,16 @@ enregistré.
 - La base SQLite est dans `.git/regardcode/`, commune à tous les worktrees.
 - Chaque analyse a un snapshot Git, `refs/regardcode/<id>`. La branche et le staging ne sont pas
   modifiés.
+- Quand une nouvelle version change le format de la base, elle est mise à jour automatiquement,
+  après une copie dans `.git/regardcode/regardcode.v<version>.db`. Tu peux supprimer cette copie.
 - Fallow crée un dossier `.fallow/` dans le projet. Il s'ignore lui-même dans Git.
 
 ## Limites connues
 
-- Les composants créés par `dynamic(…)` ne sont pas suivis comme symboles.
 - Les méthodes d'un objet renvoyé par `useMemo` ne sont pas suivies : leur changement apparaît
   sur la fonction parente.
-- Les exports déstructurés, comme `export const { GET } = …`, ne sont pas suivis.
-- Les constantes (tables, variantes, contextes) ne sont pas suivies : leur changement n'apparaît
-  qu'au niveau du fichier.
+- Les `let` et `var` de premier niveau, et `export default` suivi d'une valeur qui n'est ni une
+  fonction ni une classe, ne sont pas suivis : leur changement n'apparaît qu'au niveau du fichier.
 - `node_modules` n'est pas dans le snapshot. S'il est seul à changer, Fallow n'est pas relancé
   après un résultat `ok` ; utilise `--force`.
 - Un renommage apparaît comme une suppression et un ajout.

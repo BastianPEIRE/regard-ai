@@ -53,7 +53,7 @@ fn sample() -> TestRepo {
 
 fn open(test: &TestRepo) -> (Repo, Connection) {
     let repo = Repo::discover(&test.root).unwrap();
-    let conn = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
+    let (conn, _) = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
     (repo, conn)
 }
 

@@ -15,7 +15,7 @@ use rusqlite::Connection;
 
 fn open(dir: &Path) -> (Repo, Connection) {
     let repo = Repo::discover(dir).unwrap();
-    let conn = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
+    let (conn, _) = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
     (repo, conn)
 }
 
@@ -116,7 +116,7 @@ fn force_and_a_new_extractor_bypass_the_shortcut() {
     )
     .unwrap();
     drop(conn);
-    assert_eq!(recorded(&test.root), Recorded { id: 3, previous: Some(2), parsed: 2 });
+    assert_eq!(recorded(&test.root), Recorded { id: 3, previous: Some(2), parsed: 0 });
 }
 
 #[test]

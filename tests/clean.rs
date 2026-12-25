@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 fn open(dir: &Path) -> (Repo, Connection) {
     let repo = Repo::discover(dir).unwrap();
-    let conn = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
+    let (conn, _) = db::open(&repo.data_dir().unwrap().join("regardcode.db")).unwrap();
     (repo, conn)
 }
 

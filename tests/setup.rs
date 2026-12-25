@@ -17,7 +17,7 @@ fn creates_the_database_with_wal_and_schema_version() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("t.db");
     for _ in 0..2 {
-        let conn = db::open(&path).unwrap();
+        let (conn, _) = db::open(&path).unwrap();
         assert_eq!(pragma::<String>(&conn, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&conn, "user_version"), db::SCHEMA_VERSION);
         assert_eq!(pragma::<i64>(&conn, "foreign_keys"), 1);

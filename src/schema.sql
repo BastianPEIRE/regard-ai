@@ -30,7 +30,7 @@ CREATE TABLE symbols (
   id              INTEGER PRIMARY KEY,
   file_version_id INTEGER NOT NULL REFERENCES file_versions(id) ON DELETE CASCADE,
   parent_id       INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
-  kind            TEXT NOT NULL CHECK (kind IN ('class', 'function', 'method')),
+  kind            TEXT NOT NULL CHECK (kind IN ('class', 'function', 'method', 'constant')),
   qualified_name  TEXT NOT NULL,       -- ex. UserService.save
   ordinal         INTEGER NOT NULL DEFAULT 0,  -- départage les homonymes
   start_line      INTEGER NOT NULL,
