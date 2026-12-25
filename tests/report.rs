@@ -73,10 +73,11 @@ fn prints_two_successive_analyses() {
     test.write("src/cart.ts", "export class Cart {\n  add() {}\n  total() { return 1; }\n}\n");
     test.write("src/old.ts", "export const old = () => 1;\n");
     test.write("src/same.ts", "export function same() {}\n");
+    test.write("src/table.ts", "export const users = table({ id: 1 });\n");
     test.write("style.css", "a {}");
     assert_eq!(
         analyze(&test, &[]),
-        "Première analyse, rien à comparer.\n\n4 fichiers, 1 classe, 2 fonctions, 2 méthodes\n\n\
+        "Première analyse, rien à comparer.\n\n5 fichiers, 1 classe, 2 fonctions, 2 méthodes, 1 constante\n\n\
          Code mort : 0 problème"
     );
     assert_eq!(analyze(&test, &[]), "Aucun changement depuis l'analyse #1.");
@@ -88,6 +89,7 @@ fn prints_two_successive_analyses() {
     test.write("src/new.ts", "export function fresh() {}\n");
     fs::remove_file(test.root.join("src/old.ts")).unwrap();
     test.write("style.css", "b {}");
+    test.write("src/table.ts", "export const users = table({ id: 2 });\nconst { GET } = x;\n");
     let expected = "\
 ~ src/cart.ts
     ~ méthode Cart.add (signature)  l. 2
@@ -100,10 +102,14 @@ fn prints_two_successive_analyses() {
 - src/old.ts
     - fonction old
 
+~ src/table.ts
+    ~ constante users (valeur)  l. 1
+    + constante GET  l. 2
+
 ~ style.css
 
-Fichiers  : +1 ajoutés, -1 supprimés, ~2 modifiés
-Symboles  : +2 ajoutés, -2 supprimés, ~1 modifiés
+Fichiers  : +1 ajoutés, -1 supprimés, ~3 modifiés
+Symboles  : +3 ajoutés, -2 supprimés, ~2 modifiés
 
 Code mort : +0 apparus, -0 disparus, 0 au total";
     assert_eq!(analyze(&test, &[]), expected);

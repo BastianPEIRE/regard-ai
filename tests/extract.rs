@@ -112,12 +112,13 @@ fn finds_methods_of_named_object_literals() {
     assert_eq!(
         names(source),
         [
-            "method api.list",
-            "method api.get",
-            "method api.remove",
-            "method api.get total",
-            "method api.nested.deep",
-            "method api.[key]",
+            "constant api",
+            "method api.list < api",
+            "method api.get < api",
+            "method api.remove < api",
+            "method api.get total < api",
+            "method api.nested.deep < api",
+            "method api.[key] < api",
             "function f",
             "method f.local.run < f",
         ]
@@ -181,7 +182,83 @@ fn does_not_name_other_calls() {
         memo(() => 1);
         export default memo(Row);
     "#;
-    assert_eq!(names(source), [""; 0]);
+    assert_eq!(
+        names(source),
+        ["constant total", "constant value", "constant a", "constant b", "constant c"]
+    );
+}
+
+#[test]
+fn finds_top_level_constants() {
+    let source = r#"
+        const LIMIT = 10;
+        export const users = mysqlTable("users", { id: int() }), tags: string[] = [];
+        export const Chart = dynamic(() => import("./chart"), { ssr: false });
+        export const store = connect(function inner() {});
+        export const fn = () => 1;
+        export const K = class {};
+        let counter = 0;
+        var old = 1;
+        declare const ambient: string;
+        if (a) { const block = 1; }
+        run(() => { const callback = 1; });
+        function f() { const local = 1; }
+        export { LIMIT as MAX };
+    "#;
+    assert_eq!(
+        names(source),
+        [
+            "constant LIMIT",
+            "constant users",
+            "constant tags",
+            "constant Chart",
+            "constant store",
+            "function store.inner < store",
+            "function fn",
+            "class K",
+            "function f",
+        ]
+    );
+}
+
+#[test]
+fn finds_destructured_constants() {
+    assert_eq!(names("export const { GET } = create(source);"), ["constant GET"]);
+    assert_eq!(
+        names("const { a, b: renamed, c: { deep }, d = 1, ...rest } = x, [e, , f = 2, ...g] = y;"),
+        ["a", "renamed", "deep", "d", "rest", "e", "f", "g"].map(|n| format!("constant {n}"))
+    );
+    // Dans une fonction, rien de nouveau.
+    assert_eq!(names("function f() { const { a } = x; }"), ["function f"]);
+    // Une fonction nommée dans la valeur n'est vue qu'une fois.
+    assert_eq!(
+        names("const { a, b } = create(function inner() {});"),
+        ["constant a", "constant b", "function inner"]
+    );
+}
+
+#[test]
+fn separates_constant_declaration_and_value() {
+    let hashes = |source: &str, name: &str| {
+        let symbol = get(source, name);
+        (symbol.signature_hash, symbol.own_hash)
+    };
+    let base = hashes("const a: number = 1;", "a");
+    let value = hashes("const a: number = 2;", "a");
+    let kind = hashes("const a: string = 1;", "a");
+    assert!(base.0 == value.0 && base.1 != value.1);
+    assert!(base.0 != kind.0 && base.1 == kind.1);
+
+    // Ajouter un nom au motif ne touche pas les autres.
+    let get_only = hashes("const { GET } = create(x);", "GET");
+    assert_eq!(get_only, hashes("const { GET, POST } = create(x);", "GET"));
+    assert_ne!(get_only.1, hashes("const { GET } = create(y);", "GET").1);
+    assert_ne!(get_only.0, hashes("const { get: GET } = create(x);", "GET").0);
+    assert_ne!(get_only.0, hashes("const { GET = 1 } = create(x);", "GET").0);
+
+    // Seule la méthode change, pas l'objet.
+    let api = |body| format!("const api = {{ url: 1, list() {{ return {body}; }} }};");
+    assert_eq!(hashes(&api("1"), "api"), hashes(&api("2"), "api"));
 }
 
 /// Les dépendances et la fonction de comparaison suivent le corps.

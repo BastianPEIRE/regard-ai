@@ -223,7 +223,11 @@ pub fn insert_file_version(
     )?
     .execute(params![path, blob_oid, extractor_version])?;
     let version_id = conn.last_insert_rowid();
+    insert_symbols(conn, version_id, symbols)?;
+    Ok(version_id)
+}
 
+fn insert_symbols(conn: &Connection, version_id: i64, symbols: &[Symbol]) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO symbols (file_version_id, parent_id, kind, qualified_name, ordinal,
                               start_line, end_line, signature_hash, body_hash, own_hash)
@@ -245,7 +249,53 @@ pub fn insert_file_version(
         ])?;
         ids.push(conn.last_insert_rowid());
     }
-    Ok(version_id)
+    Ok(())
+}
+
+/// Version de fichier extraite par une autre version de l'extracteur.
+pub struct OutdatedFileVersion {
+    pub id: i64,
+    pub path: String,
+    pub blob_oid: String,
+}
+
+pub fn outdated_file_versions(
+    conn: &Connection,
+    extractor_version: i64,
+) -> Result<Vec<OutdatedFileVersion>> {
+    let mut stmt =
+        conn.prepare("SELECT id, path, blob_oid FROM file_versions WHERE extractor_version <> ?")?;
+    let rows = stmt.query_map([extractor_version], |row| {
+        Ok(OutdatedFileVersion { id: row.get(0)?, path: row.get(1)?, blob_oid: row.get(2)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Remplace les symboles d'une ancienne version, dans toutes les analyses qui l'utilisent.
+pub fn upgrade_file_version(
+    conn: &Connection,
+    old: &OutdatedFileVersion,
+    extractor_version: i64,
+    symbols: &[Symbol],
+) -> Result<()> {
+    // Le même contenu a pu être déjà analysé par le nouvel extracteur.
+    if let Some(current) = file_version(conn, &old.path, &old.blob_oid, extractor_version)? {
+        conn.execute(
+            "UPDATE analysis_files SET file_version_id = ? WHERE file_version_id = ?",
+            [current, old.id],
+        )?;
+        conn.execute("DELETE FROM file_versions WHERE id = ?", [old.id])?;
+        return Ok(());
+    }
+    conn.prepare_cached("DELETE FROM symbols WHERE file_version_id = ?")?.execute([old.id])?;
+    conn.prepare_cached("UPDATE file_versions SET extractor_version = ? WHERE id = ?")?
+        .execute([extractor_version, old.id])?;
+    insert_symbols(conn, old.id, symbols)
+}
+
+pub fn extractor_version(conn: &Connection, file_version_id: i64) -> Result<i64> {
+    let sql = "SELECT extractor_version FROM file_versions WHERE id = ?";
+    Ok(conn.prepare_cached(sql)?.query_row([file_version_id], |row| row.get(0))?)
 }
 
 pub fn insert_file(

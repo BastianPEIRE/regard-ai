@@ -1,4 +1,4 @@
-//! Extraction des classes, fonctions et méthodes d'un fichier TypeScript avec Oxc.
+//! Extraction des classes, fonctions, méthodes et constantes d'un fichier TypeScript avec Oxc.
 
 use std::{collections::HashMap, fmt, path::Path};
 
@@ -10,7 +10,11 @@ use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
 
 /// À augmenter dès que l'extraction ou les hash changent : les fichiers sont alors réanalysés.
-pub const EXTRACTOR_VERSION: i64 = 1;
+///
+/// - 2 : constantes de premier niveau.
+pub const EXTRACTOR_VERSION: i64 = 2;
+/// Première version qui extrait les constantes.
+pub const CONSTANTS_SINCE: i64 = 2;
 
 const DEFAULT_NAME: &str = "default";
 /// Appels React qui rendent la fonction reçue : elle prend le nom de la variable.
@@ -21,6 +25,8 @@ pub enum Kind {
     Class,
     Function,
     Method,
+    /// `const` de premier niveau dont la valeur n'est ni une fonction ni une classe.
+    Constant,
 }
 
 impl Kind {
@@ -29,11 +35,14 @@ impl Kind {
             Self::Class => "class",
             Self::Function => "function",
             Self::Method => "method",
+            Self::Constant => "constant",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Class, Self::Function, Self::Method].into_iter().find(|k| k.as_str() == text)
+        [Self::Class, Self::Function, Self::Method, Self::Constant]
+            .into_iter()
+            .find(|k| k.as_str() == text)
     }
 }
 
@@ -110,6 +119,8 @@ struct Found {
     qualified_name: String,
     full: Span,
     body: Span,
+    /// Remplace le texte autour du corps, pour une constante issue d'une déstructuration.
+    signature: Option<String>,
 }
 
 #[derive(Default)]
@@ -121,6 +132,8 @@ struct Extractor<'s> {
     parent: Option<usize>,
     /// La classe visitée a un nom : ses membres peuvent être extraits.
     in_named_class: bool,
+    /// La prochaine déclaration de variables est de premier niveau.
+    top_level: bool,
 }
 
 /// Fonction ou classe qui prend le nom de ce à quoi elle est affectée.
@@ -133,6 +146,16 @@ struct Target {
 
 impl Extractor<'_> {
     fn symbol(&mut self, target: Target, body: Span, walk: impl FnOnce(&mut Self)) {
+        self.symbol_with(target, body, None, walk);
+    }
+
+    fn symbol_with(
+        &mut self,
+        target: Target,
+        body: Span,
+        signature: Option<String>,
+        walk: impl FnOnce(&mut Self),
+    ) {
         let Target { kind, name, full } = target;
         self.scope.push(name);
         self.found.push(Found {
@@ -141,6 +164,7 @@ impl Extractor<'_> {
             qualified_name: self.scope.join("."),
             full,
             body,
+            signature,
         });
         let parent = self.parent.replace(self.found.len() - 1);
         walk(self);
@@ -177,9 +201,7 @@ impl Extractor<'_> {
             }
             Expression::ObjectExpression(it) => {
                 self.scope.push(target.name);
-                for property in &it.properties {
-                    self.object_property(property);
-                }
+                self.object_members(it);
                 self.scope.pop();
             }
             Expression::CallExpression(call) if wraps_function(call) => {
@@ -190,6 +212,12 @@ impl Extractor<'_> {
                 arguments.for_each(|argument| self.visit_argument(argument));
             }
             _ => self.visit_expression(value),
+        }
+    }
+
+    fn object_members<'a>(&mut self, it: &ObjectExpression<'a>) {
+        for property in &it.properties {
+            self.object_property(property);
         }
     }
 
@@ -232,13 +260,79 @@ impl Extractor<'_> {
         }
     }
 
-    fn declarator<'a>(&mut self, it: &VariableDeclarator<'a>, full: Span) {
-        match (&it.init, it.id.get_identifier_name()) {
-            (Some(init), Some(name)) => {
+    /// `constant` : la déclaration est un `const` de premier niveau.
+    fn declarator<'a>(&mut self, it: &VariableDeclarator<'a>, full: Span, constant: bool) {
+        // Sans valeur : `let x;` ou `declare const x: T;`.
+        let Some(init) = &it.init else {
+            return walk::walk_variable_declarator(self, it);
+        };
+        match it.id.get_identifier_name() {
+            Some(name) if constant && !is_function_or_class(init) => {
+                let target = Target { kind: Kind::Constant, name: name.to_string(), full };
+                self.symbol(target, init.span(), |v| match init.get_inner_expression() {
+                    Expression::ObjectExpression(object) => v.object_members(object),
+                    _ => v.visit_expression(init),
+                });
+            }
+            Some(name) => {
                 let name = name.to_string();
                 self.value(Target { kind: Kind::Function, name, full }, init);
             }
-            _ => walk::walk_variable_declarator(self, it),
+            None if constant => self.destructured(it, init, full),
+            None => walk::walk_variable_declarator(self, it),
+        }
+    }
+
+    /// Une constante par nom créé. Elles partagent la même valeur.
+    fn destructured<'a>(&mut self, it: &VariableDeclarator<'a>, init: &Expression<'a>, full: Span) {
+        self.visit_binding_pattern(&it.id);
+        let annotation = it.type_annotation.as_ref().map_or("", |t| self.text(t.span));
+        let mut bindings = Vec::new();
+        self.bindings(&it.id, annotation.to_owned(), &mut bindings);
+        let target = |name| Target { kind: Kind::Constant, name, full };
+        if bindings.len() == 1
+            && let Some((name, signature)) = bindings.pop()
+        {
+            self.symbol_with(target(name), init.span(), Some(signature), |v| {
+                v.visit_expression(init);
+            });
+            return;
+        }
+        for (name, signature) in bindings {
+            self.symbol_with(target(name), init.span(), Some(signature), |_| {});
+        }
+        self.visit_expression(init);
+    }
+
+    /// Noms créés par un motif, avec leur chemin et leurs valeurs par défaut. Ajouter un nom
+    /// au motif ne change donc pas la signature des autres.
+    fn bindings(&self, it: &BindingPattern<'_>, path: String, out: &mut Vec<(String, String)>) {
+        match it {
+            BindingPattern::BindingIdentifier(id) => out.push((id.name.to_string(), path)),
+            BindingPattern::ObjectPattern(object) => {
+                for property in &object.properties {
+                    let path = format!("{path}.{}", self.key_name(&property.key));
+                    self.bindings(&property.value, path, out);
+                }
+                if let Some(rest) = &object.rest {
+                    self.bindings(&rest.argument, format!("{path}..."), out);
+                }
+            }
+            BindingPattern::ArrayPattern(array) => {
+                for (index, element) in array.elements.iter().enumerate() {
+                    if let Some(element) = element.as_binding_pattern() {
+                        self.bindings(element, format!("{path}[{index}]"), out);
+                    }
+                }
+                if let Some(rest) = &array.rest {
+                    let index = array.elements.len();
+                    self.bindings(&rest.argument, format!("{path}[{index}...]"), out);
+                }
+            }
+            BindingPattern::AssignmentPattern(it) => {
+                let path = format!("{path} = {}", self.text(it.right.span()));
+                self.bindings(&it.left, path, out);
+            }
         }
     }
 
@@ -281,7 +375,10 @@ impl Extractor<'_> {
                     ordinal,
                     start_line: lines.at(found.full.start as usize),
                     end_line: lines.at(found.full.end as usize),
-                    signature_hash: hash(&format!("{before}\0{after}")),
+                    signature_hash: match &found.signature {
+                        Some(signature) => hash(signature),
+                        None => hash(&format!("{before}\0{after}")),
+                    },
                     body_hash: hash(self.text(found.body)),
                     own_hash: hash(&self.own_text(found.body, children)),
                 }
@@ -308,6 +405,16 @@ impl Extractor<'_> {
 }
 
 impl<'a> Visit<'a> for Extractor<'_> {
+    fn visit_program(&mut self, it: &Program<'a>) {
+        for statement in &it.body {
+            self.top_level = matches!(
+                statement,
+                Statement::VariableDeclaration(_) | Statement::ExportDeclaration(_)
+            );
+            self.visit_statement(statement);
+        }
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         match &it.id {
             Some(id) => {
@@ -364,10 +471,12 @@ impl<'a> Visit<'a> for Extractor<'_> {
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        let top_level = std::mem::take(&mut self.top_level);
+        let constant = top_level && it.kind == VariableDeclarationKind::Const;
         match &it.declarations[..] {
             // Seule dans sa déclaration : `const` et le `;` font partie du symbole.
-            [only] => self.declarator(only, it.span),
-            several => several.iter().for_each(|d| self.declarator(d, d.span)),
+            [only] => self.declarator(only, it.span, constant),
+            several => several.iter().for_each(|d| self.declarator(d, d.span, constant)),
         }
     }
 
@@ -385,6 +494,16 @@ impl<'a> Visit<'a> for Extractor<'_> {
                 None => walk::walk_export_default_declaration(self, it),
             },
         }
+    }
+}
+
+fn is_function_or_class(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_)
+        | Expression::ClassExpression(_) => true,
+        Expression::CallExpression(call) => wraps_function(call),
+        _ => false,
     }
 }
 

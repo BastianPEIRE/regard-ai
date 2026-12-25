@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::{
-    extract::{Kind, Symbol},
+    extract::{CONSTANTS_SINCE, Kind, Symbol},
     store::{self, FileState},
 };
 
@@ -58,12 +58,15 @@ pub fn analyses(conn: &Connection, old: i64, new: i64) -> Result<Vec<FileChange>
             (Some(before), Some(after)) if before.blob_oid == after.blob_oid => continue,
             _ => Change::Modified,
         };
-        changes.push(FileChange {
-            change,
-            path: path.clone(),
-            parse_error: after.and_then(|state| state.parse_error.clone()),
-            symbols: symbols(load(before)?, load(after)?),
-        });
+        let mut symbols = symbols(load(before)?, load(after)?);
+        // Ancien état impossible à réextraire : ses constantes sont inconnues, pas absentes.
+        if let Some(id) = before.and_then(|state| state.file_version_id)
+            && store::extractor_version(conn, id)? < CONSTANTS_SINCE
+        {
+            symbols.retain(|s| s.change != Change::Added || s.symbol.kind != Kind::Constant);
+        }
+        let parse_error = after.and_then(|state| state.parse_error.clone());
+        changes.push(FileChange { change, path: path.clone(), parse_error, symbols });
     }
     Ok(changes)
 }

@@ -76,18 +76,19 @@ fn date(rfc3339: &str) -> String {
 }
 
 fn inventory(conn: &Connection, files: &Files) -> Result<String> {
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     for id in files.values().filter_map(|state| state.file_version_id) {
         for symbol in store::symbols(conn, id)? {
             counts[symbol.kind as usize] += 1;
         }
     }
     Ok(format!(
-        "{}, {}, {}, {}\n",
+        "{}, {}, {}, {}, {}\n",
         plural(files.len(), "fichier"),
         plural(counts[Kind::Class as usize], "classe"),
         plural(counts[Kind::Function as usize], "fonction"),
         plural(counts[Kind::Method as usize], "méthode"),
+        plural(counts[Kind::Constant as usize], "constante"),
     ))
 }
 
@@ -115,8 +116,13 @@ fn symbol_line(change: &SymbolChange) -> String {
         Kind::Class => "classe",
         Kind::Function => "fonction",
         Kind::Method => "méthode",
+        Kind::Constant => "constante",
     };
+    let constant = symbol.kind == Kind::Constant;
     let detail = match (change.signature, change.body) {
+        (true, true) if constant => " (déclaration et valeur)",
+        (true, false) if constant => " (déclaration)",
+        (false, true) if constant => " (valeur)",
         (true, true) => " (signature et corps)",
         (true, false) => " (signature)",
         (false, true) => " (corps)",

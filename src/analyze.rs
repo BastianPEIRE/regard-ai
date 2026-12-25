@@ -72,12 +72,17 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
         fallow = Some(report);
     }
 
+    let mut blobs = BlobReader::new(repo)?;
+    // Après `write_tree` : les blobs des fichiers inchangés existent forcément.
+    if previous.as_ref().is_some_and(|p| p.extractor_version != EXTRACTOR_VERSION) {
+        upgrade_symbols(conn, &mut blobs).context("la mise à jour des symboles a échoué")?;
+    }
+
     let entries = snapshot::list_files(repo, &tree)?;
     let previous_files = match &previous {
         Some(previous) => store::files(conn, previous.id)?,
         None => Files::new(),
     };
-    let mut blobs = BlobReader::new(repo)?;
     let project_version = project_version(&entries, &mut blobs)?;
     // Une erreur de syntaxe déjà connue n'est réutilisable qu'avec le même extracteur.
     let same_extractor =
@@ -111,6 +116,26 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
     let id = record(repo, conn, &new, &entries, prepared)
         .context("l'analyse n'a pas été enregistrée")?;
     Ok(Outcome::Recorded(Recorded { id, previous: previous.map(|p| p.id), parsed }))
+}
+
+/// Réextrait les anciennes versions de fichiers avec l'extracteur actuel, pour que la
+/// comparaison suivante ne prenne pas ses nouveautés pour des changements du projet.
+fn upgrade_symbols(conn: &mut Connection, blobs: &mut BlobReader) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for old in store::outdated_file_versions(&tx, EXTRACTOR_VERSION)? {
+        let symbols = if extract::is_supported(&old.path) {
+            // Blob supprimé par `git gc`, ou refusé par le nouvel analyseur : l'ancienne
+            // version est gardée, et `diff` en tient compte.
+            let Ok(content) = blobs.read(&old.blob_oid) else { continue };
+            let Ok(symbols) = extract::extract(&old.path, &content) else { continue };
+            symbols
+        } else {
+            Vec::new()
+        };
+        store::upgrade_file_version(&tx, &old, EXTRACTOR_VERSION, &symbols)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Même statut, même version et mêmes findings que l'analyse précédente. Les messages et les
