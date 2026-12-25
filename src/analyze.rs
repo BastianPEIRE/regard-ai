@@ -5,6 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{
     extract::{self, EXTRACTOR_VERSION, Symbol},
+    fallow::{Fallow, Report, Status},
     git::Repo,
     snapshot::{self, BlobReader, Entry},
     store::{self, FileState, Files, NewAnalysis},
@@ -15,11 +16,16 @@ pub struct Options {
     pub force: bool,
     pub agent: Option<String>,
     pub session: Option<String>,
+    pub fallow: Fallow,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Unchanged { previous: i64 },
+    /// `fallow` est rempli si Fallow a été relancé, sans rien de nouveau.
+    Unchanged {
+        previous: i64,
+        fallow: Option<Report>,
+    },
     Recorded(Recorded),
 }
 
@@ -48,12 +54,22 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
     let worktree = repo.worktree();
     let previous = store::latest(conn, &worktree)?;
     let tree = snapshot::write_tree(repo)?;
+    let mut fallow = None;
     if let Some(previous) = &previous
         && !options.force
         && previous.snapshot_tree == tree
         && previous.extractor_version == EXTRACTOR_VERSION
     {
-        return Ok(Outcome::Unchanged { previous: previous.id });
+        // Même contenu : seul Fallow peut encore apporter du nouveau.
+        let probe = options.fallow.probe(&repo.root);
+        if previous.fallow_status == Status::Ok && previous.fallow_version == probe.version {
+            return Ok(Outcome::Unchanged { previous: previous.id, fallow: None });
+        }
+        let report = options.fallow.analyze(&repo.root, probe);
+        if same_fallow(conn, previous, &report)? {
+            return Ok(Outcome::Unchanged { previous: previous.id, fallow: Some(report) });
+        }
+        fallow = Some(report);
     }
 
     let entries = snapshot::list_files(repo, &tree)?;
@@ -76,6 +92,9 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let fallow = fallow
+        .unwrap_or_else(|| options.fallow.analyze(&repo.root, options.fallow.probe(&repo.root)));
+
     let head = snapshot::head_commit(repo)?;
     let commit = snapshot::commit_tree(repo, &tree, head.as_deref())?;
     let new = NewAnalysis {
@@ -87,10 +106,19 @@ pub fn run(repo: &Repo, conn: &mut Connection, options: &Options) -> Result<Outc
         snapshot_tree: &tree,
         agent: options.agent.as_deref(),
         session: options.session.as_deref(),
+        fallow: &fallow,
     };
     let id = record(repo, conn, &new, &entries, prepared)
         .context("l'analyse n'a pas été enregistrée")?;
     Ok(Outcome::Recorded(Recorded { id, previous: previous.map(|p| p.id), parsed }))
+}
+
+/// Même statut, même version et mêmes findings que l'analyse précédente. Les messages et les
+/// numéros de ligne ne comptent pas.
+fn same_fallow(conn: &Connection, previous: &store::Analysis, report: &Report) -> Result<bool> {
+    Ok(previous.fallow_status == report.status
+        && previous.fallow_version == report.version
+        && store::findings(conn, previous.id)?.keys().eq(report.findings.keys()))
 }
 
 fn prepare(

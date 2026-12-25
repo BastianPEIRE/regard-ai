@@ -76,7 +76,8 @@ fn prints_two_successive_analyses() {
     test.write("style.css", "a {}");
     assert_eq!(
         analyze(&test, &[]),
-        "Première analyse, rien à comparer.\n\n4 fichiers, 1 classe, 2 fonctions, 2 méthodes"
+        "Première analyse, rien à comparer.\n\n4 fichiers, 1 classe, 2 fonctions, 2 méthodes\n\n\
+         Code mort : 0 problème"
     );
     assert_eq!(analyze(&test, &[]), "Aucun changement depuis l'analyse #1.");
 
@@ -102,9 +103,15 @@ fn prints_two_successive_analyses() {
 ~ style.css
 
 Fichiers  : +1 ajoutés, -1 supprimés, ~2 modifiés
-Symboles  : +2 ajoutés, -2 supprimés, ~1 modifiés";
+Symboles  : +2 ajoutés, -2 supprimés, ~1 modifiés
+
+Code mort : +0 apparus, -0 disparus, 0 au total";
     assert_eq!(analyze(&test, &[]), expected);
-    assert_eq!(analyze(&test, &["--force"]), "Aucun contenu de fichier n'a changé.");
+    assert_eq!(
+        analyze(&test, &["--force"]),
+        "Aucun contenu de fichier n'a changé.\n\n\
+         Code mort : +0 apparus, -0 disparus, 0 au total"
+    );
 }
 
 #[test]

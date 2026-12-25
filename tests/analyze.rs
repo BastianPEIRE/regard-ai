@@ -4,7 +4,7 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{TestRepo, regardcode, stderr};
+use common::{TestRepo, options, regardcode, stderr};
 use regardcode::{
     analyze::{self, Options, Outcome, Recorded},
     db,
@@ -25,14 +25,14 @@ fn run(dir: &Path, options: &Options) -> anyhow::Result<Outcome> {
 }
 
 fn recorded(dir: &Path) -> Recorded {
-    match run(dir, &Options::default()).unwrap() {
+    match run(dir, &options()).unwrap() {
         Outcome::Recorded(recorded) => recorded,
         other => panic!("{other:?}"),
     }
 }
 
 fn forced() -> Options {
-    Options { force: true, ..Options::default() }
+    Options { force: true, ..options() }
 }
 
 fn count(conn: &Connection, table: &str) -> i64 {
@@ -61,8 +61,7 @@ fn sample() -> TestRepo {
 #[test]
 fn records_a_complete_first_analysis() {
     let test = sample();
-    let options =
-        Options { agent: Some("claude".into()), session: Some("s1".into()), ..Options::default() };
+    let options = Options { agent: Some("claude".into()), session: Some("s1".into()), ..options() };
     let outcome = run(&test.root, &options).unwrap();
     assert_eq!(outcome, Outcome::Recorded(Recorded { id: 1, previous: None, parsed: 2 }));
 
@@ -98,8 +97,8 @@ fn records_nothing_when_nothing_changed() {
     recorded(&test.root);
     // Un commit seul ne change pas le contenu.
     test.git(&["commit", "-q", "--allow-empty", "-m", "vide"]);
-    let outcome = run(&test.root, &Options::default()).unwrap();
-    assert_eq!(outcome, Outcome::Unchanged { previous: 1 });
+    let outcome = run(&test.root, &options()).unwrap();
+    assert_eq!(outcome, Outcome::Unchanged { previous: 1, fallow: None });
     assert_eq!(count(&open(&test.root).1, "analyses"), 1);
     assert_eq!(refs(&test), ["refs/regardcode/1"]);
 }
@@ -189,7 +188,10 @@ fn compares_each_worktree_with_itself() {
     assert_eq!(recorded(&linked), Recorded { id: 2, previous: None, parsed: 0 });
     fs::write(linked.join("a.ts"), "").unwrap();
     assert_eq!(recorded(&linked), Recorded { id: 3, previous: Some(2), parsed: 1 });
-    assert_eq!(run(&test.root, &Options::default()).unwrap(), Outcome::Unchanged { previous: 1 });
+    assert_eq!(
+        run(&test.root, &options()).unwrap(),
+        Outcome::Unchanged { previous: 1, fallow: None }
+    );
     assert!(!linked.join(".git/regardcode").exists());
 }
 
@@ -203,7 +205,7 @@ fn assert_leaves_nothing(test: &TestRepo, sabotage: &str, repair: &str) {
     let before = counts();
 
     conn.execute_batch(sabotage).unwrap();
-    let error = run(&test.root, &Options::default()).unwrap_err();
+    let error = run(&test.root, &options()).unwrap_err();
     assert!(format!("{error:#}").contains("pas été enregistrée"), "{error:#}");
     assert_eq!(counts(), before);
     assert_eq!(refs(test), ["refs/regardcode/1"]);
@@ -242,7 +244,7 @@ fn a_failure_while_creating_the_ref_leaves_nothing() {
     let lock = test.root.join(".git/refs/regardcode/1.lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     fs::write(&lock, "").unwrap();
-    assert!(run(&test.root, &Options::default()).is_err());
+    assert!(run(&test.root, &options()).is_err());
     let (_, conn) = open(&test.root);
     assert_eq!(count(&conn, "analyses"), 0);
     assert_eq!(count(&conn, "file_versions"), 0);

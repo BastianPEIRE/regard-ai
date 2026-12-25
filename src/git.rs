@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 /// Variables héritées d'un hook Git qui feraient viser un autre dépôt ou un autre index.
-const INHERITED_ENV: [&str; 8] = [
+pub(crate) const INHERITED_ENV: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",

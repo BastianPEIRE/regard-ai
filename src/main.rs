@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use regardcode::{
     analyze::{self, Options, Outcome},
     db,
+    fallow::{DEFAULT_TIMEOUT_SECS, Fallow},
     git::Repo,
     lock::Lock,
     report,
@@ -35,6 +36,9 @@ enum Commands {
         /// Session de l'agent.
         #[arg(long, env = "REGARDCODE_SESSION")]
         session: Option<String>,
+        /// Temps maximal accordé à Fallow, en secondes.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_name = "SECONDES")]
+        fallow_timeout: u64,
         #[command(flatten)]
         lock: LockArgs,
     },
@@ -49,7 +53,7 @@ struct LockArgs {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Commands::Analyze { force, agent, session, lock } => {
+        Commands::Analyze { force, agent, session, fallow_timeout, lock } => {
             let repo = Repo::discover(Path::new("."))?;
             let data = repo.data_dir()?;
             let _lock = Lock::acquire(&data.join("lock"), Duration::from_secs(lock.lock_timeout))?;
@@ -59,10 +63,14 @@ fn main() -> Result<()> {
                 force,
                 agent: agent.filter(not_empty),
                 session: session.filter(not_empty),
+                fallow: Fallow {
+                    timeout: Duration::from_secs(fallow_timeout),
+                    ..Fallow::default()
+                },
             };
             let text = match analyze::run(&repo, &mut conn, &options)? {
-                Outcome::Unchanged { previous } => {
-                    format!("Aucun changement depuis l'analyse #{previous}.\n")
+                Outcome::Unchanged { previous, fallow } => {
+                    report::unchanged(previous, fallow.as_ref())
                 }
                 Outcome::Recorded(recorded) => {
                     report::render(&conn, recorded.id, recorded.previous)?

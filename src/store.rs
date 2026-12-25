@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::extract::{Kind, Symbol};
+use crate::{
+    extract::{Kind, Symbol},
+    fallow::{Finding, Findings, Report, Status},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
@@ -16,6 +19,10 @@ pub struct Analysis {
     pub snapshot_tree: String,
     pub agent: Option<String>,
     pub session: Option<String>,
+    pub worktree: String,
+    pub fallow_version: Option<String>,
+    pub fallow_status: Status,
+    pub fallow_message: Option<String>,
 }
 
 pub struct NewAnalysis<'a> {
@@ -27,6 +34,7 @@ pub struct NewAnalysis<'a> {
     pub snapshot_tree: &'a str,
     pub agent: Option<&'a str>,
     pub session: Option<&'a str>,
+    pub fallow: &'a Report,
 }
 
 /// État d'un fichier dans une analyse.
@@ -42,9 +50,11 @@ pub struct FileState {
 pub type Files = BTreeMap<String, FileState>;
 
 const ANALYSIS_COLUMNS: &str =
-    "id, created_at, extractor_version, head_commit, snapshot_tree, agent, session";
+    "id, created_at, extractor_version, head_commit, snapshot_tree, agent, session,
+     worktree, fallow_version, fallow_status, fallow_message";
 
 fn read_analysis(row: &Row) -> rusqlite::Result<Analysis> {
+    let status: String = row.get(9)?;
     Ok(Analysis {
         id: row.get(0)?,
         created_at: row.get(1)?,
@@ -53,6 +63,11 @@ fn read_analysis(row: &Row) -> rusqlite::Result<Analysis> {
         snapshot_tree: row.get(4)?,
         agent: row.get(5)?,
         session: row.get(6)?,
+        worktree: row.get(7)?,
+        fallow_version: row.get(8)?,
+        // La contrainte CHECK du schéma garantit une valeur connue.
+        fallow_status: Status::parse(&status).unwrap_or(Status::Error),
+        fallow_message: row.get(10)?,
     })
 }
 
@@ -62,6 +77,33 @@ pub fn latest(conn: &Connection, worktree: &str) -> Result<Option<Analysis>> {
         "SELECT {ANALYSIS_COLUMNS} FROM analyses WHERE worktree = ? ORDER BY id DESC LIMIT 1"
     );
     Ok(conn.query_row(&sql, [worktree], read_analysis).optional()?)
+}
+
+/// Dernière analyse du même worktree, avant `analysis`, où Fallow a donné des résultats.
+pub fn previous_with_findings(conn: &Connection, analysis: &Analysis) -> Result<Option<Analysis>> {
+    let sql = format!(
+        "SELECT {ANALYSIS_COLUMNS} FROM analyses
+         WHERE worktree = ? AND id < ? AND fallow_status IN ('ok', 'degraded')
+         ORDER BY id DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, params![analysis.worktree, analysis.id], read_analysis).optional()?)
+}
+
+pub fn findings(conn: &Connection, analysis_id: i64) -> Result<Findings> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT finding_id, rule, path, name, line, details FROM dead_code WHERE analysis_id = ?",
+    )?;
+    let rows = stmt.query_map([analysis_id], |row| {
+        let finding = Finding {
+            rule: row.get(1)?,
+            path: row.get(2)?,
+            name: row.get(3)?,
+            line: row.get(4)?,
+            details: row.get(5)?,
+        };
+        Ok((row.get(0)?, finding))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn analysis(conn: &Connection, id: i64) -> Result<Analysis> {
@@ -139,9 +181,10 @@ pub fn insert_analysis(conn: &Connection, new: &NewAnalysis) -> Result<i64> {
     conn.execute(
         "INSERT INTO analyses (created_at, tool_version, extractor_version, project_version,
                                worktree, head_commit, snapshot_commit, snapshot_tree,
-                               agent, session, fallow_status, fallow_message)
-         VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                 'unavailable', 'Fallow n''est pas encore intégré')",
+                               agent, session, fallow_version, fallow_status,
+                               fallow_message)
+         VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             env!("CARGO_PKG_VERSION"),
             new.extractor_version,
@@ -152,9 +195,20 @@ pub fn insert_analysis(conn: &Connection, new: &NewAnalysis) -> Result<i64> {
             new.snapshot_tree,
             new.agent,
             new.session,
+            new.fallow.version,
+            new.fallow.status.as_str(),
+            new.fallow.message,
         ],
     )?;
-    Ok(conn.last_insert_rowid())
+    let id = conn.last_insert_rowid();
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO dead_code (analysis_id, finding_id, rule, path, name, line, details)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )?;
+    for (finding_id, f) in &new.fallow.findings {
+        stmt.execute(params![id, finding_id, f.rule, f.path, f.name, f.line, f.details])?;
+    }
+    Ok(id)
 }
 
 pub fn insert_file_version(

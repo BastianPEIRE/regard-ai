@@ -6,6 +6,7 @@ use std::{
     process::{Command, Output},
 };
 
+use regardcode::{analyze::Options, fallow::Fallow};
 use tempfile::TempDir;
 
 /// Dépôt Git temporaire, isolé de la configuration Git de la machine.
@@ -39,6 +40,21 @@ impl TestRepo {
         self.git(&["commit", "-q", "-m", message]);
     }
 
+    /// Règle le comportement du faux Fallow (voir `tests/fixtures/fallow`).
+    pub fn fake(&self, setting: &str, value: &str) {
+        let dir = self.root.with_file_name("fake");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(setting), value).unwrap();
+    }
+
+    /// Commandes reçues par le faux Fallow depuis le dernier appel.
+    pub fn fallow_calls(&self) -> Vec<String> {
+        let path = self.root.with_file_name("fake").join("calls");
+        let calls = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_file(path);
+        calls.lines().map(str::to_owned).collect()
+    }
+
     /// Ajoute un worktree à côté du dépôt et renvoie son chemin.
     pub fn add_worktree(&self, name: &str) -> PathBuf {
         let path = self.root.with_file_name(name);
@@ -53,10 +69,20 @@ pub fn git_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// Options par défaut, avec le faux Fallow.
+pub fn options() -> Options {
+    let fallow = Fallow { program: fixtures().join("fallow"), ..Fallow::default() };
+    Options { fallow, ..Options::default() }
+}
+
 pub fn regardcode(dir: &Path, args: &[&str]) -> Output {
-    isolated(Command::new(env!("CARGO_BIN_EXE_regardcode")).current_dir(dir).args(args))
-        .output()
-        .unwrap()
+    let path = format!("{}:{}", fixtures().display(), std::env::var("PATH").unwrap());
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_regardcode"));
+    isolated(cmd.current_dir(dir).args(args).env("PATH", path)).output().unwrap()
 }
 
 pub fn stderr(out: &Output) -> String {

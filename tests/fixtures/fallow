@@ -1,0 +1,21 @@
+#!/bin/sh
+# Faux Fallow. Chaque test le règle par des fichiers du dossier `fake`, voisin du dépôt :
+# version, output, exit et sleep. Les commandes reçues sont notées dans `calls`.
+fake="$PWD/../fake"
+mkdir -p "$fake"
+echo "$*" >> "$fake/calls"
+setting() { cat "$fake/$1" 2>/dev/null || printf '%s' "$2"; }
+
+if [ "$1" = --version ]; then
+    echo "fallow $(setting version 4.0.1)"
+    exit
+fi
+[ "$*" = "dead-code --format json --quiet" ] || exit 64
+if [ -e "$fake/sleep" ]; then
+    # Un descendant, comme avec le paquet npm.
+    sleep 60 &
+    echo $! > "$fake/pid"
+    wait
+fi
+setting output '{"kind":"dead-code","findings":[],"workspace_diagnostics":[]}'
+exit "$(setting exit 0)"
