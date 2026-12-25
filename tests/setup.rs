@@ -9,8 +9,7 @@ use regardcode::{db, git::Repo, lock::Lock};
 use rusqlite::Connection;
 
 fn pragma<T: rusqlite::types::FromSql>(conn: &Connection, name: &str) -> T {
-    conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
-        .unwrap()
+    conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0)).unwrap()
 }
 
 #[test]
@@ -22,8 +21,7 @@ fn creates_the_database_with_wal_and_schema_version() {
         assert_eq!(pragma::<String>(&conn, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&conn, "user_version"), db::SCHEMA_VERSION);
         assert_eq!(pragma::<i64>(&conn, "foreign_keys"), 1);
-        conn.prepare("SELECT project_version, extractor_version FROM analyses")
-            .unwrap();
+        conn.prepare("SELECT project_version, extractor_version FROM analyses").unwrap();
     }
 }
 
@@ -31,10 +29,7 @@ fn creates_the_database_with_wal_and_schema_version() {
 fn refuses_a_newer_schema() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("t.db");
-    Connection::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", 99)
-        .unwrap();
+    Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     let err = db::open(&path).unwrap_err().to_string();
     assert!(err.contains("schéma 99"), "{err}");
 }
@@ -67,10 +62,7 @@ fn worktrees_share_the_data_dir() {
 fn finds_the_root_from_a_subdirectory() {
     let test = TestRepo::new();
     test.write("src/a.ts", "export {}");
-    assert_eq!(
-        Repo::discover(&test.root.join("src")).unwrap().root,
-        test.root
-    );
+    assert_eq!(Repo::discover(&test.root.join("src")).unwrap().root, test.root);
 }
 
 /// Le verrou est tenu par ce test, et la commande est lancée depuis un autre worktree.
@@ -80,11 +72,7 @@ fn a_second_analyze_is_refused_while_the_first_runs() {
     test.write("a.ts", "export {}");
     test.commit_all("init");
     let linked = test.add_worktree("linked");
-    let lock_path = Repo::discover(&test.root)
-        .unwrap()
-        .data_dir()
-        .unwrap()
-        .join("lock");
+    let lock_path = Repo::discover(&test.root).unwrap().data_dir().unwrap().join("lock");
 
     let held = Lock::acquire(&lock_path, Duration::ZERO).unwrap();
     let out = regardcode(&linked, &["analyze", "--lock-timeout", "0"]);

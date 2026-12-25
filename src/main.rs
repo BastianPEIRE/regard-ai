@@ -39,12 +39,7 @@ struct LockArgs {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Commands::Analyze {
-            force: _,
-            agent: _,
-            session: _,
-            lock,
-        } => {
+        Commands::Analyze { force: _, agent: _, session: _, lock } => {
             let repo = Repo::discover(Path::new("."))?;
             let data = repo.data_dir()?;
             let _lock = Lock::acquire(&data.join("lock"), Duration::from_secs(lock.lock_timeout))?;

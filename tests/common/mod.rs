@@ -48,25 +48,15 @@ impl TestRepo {
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> String {
-    let out = isolated(Command::new("git").current_dir(dir).args(args))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} : {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = isolated(Command::new("git").current_dir(dir).args(args)).output().unwrap();
+    assert!(out.status.success(), "git {args:?} : {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
 
 pub fn regardcode(dir: &Path, args: &[&str]) -> Output {
-    isolated(
-        Command::new(env!("CARGO_BIN_EXE_regardcode"))
-            .current_dir(dir)
-            .args(args),
-    )
-    .output()
-    .unwrap()
+    isolated(Command::new(env!("CARGO_BIN_EXE_regardcode")).current_dir(dir).args(args))
+        .output()
+        .unwrap()
 }
 
 pub fn stderr(out: &Output) -> String {

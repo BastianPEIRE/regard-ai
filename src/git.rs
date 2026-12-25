@@ -49,11 +49,7 @@ impl Repo {
         if self.git_dir == self.common_dir {
             return String::new();
         }
-        self.git_dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+        self.git_dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     /// Dossier de RegardCode, commun à tous les worktrees. Il est créé si besoin.
@@ -83,11 +79,7 @@ pub fn run_bytes(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output().context("impossible de lancer git")?;
     if !out.status.success() {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
-        bail!(
-            "git {} : {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("git {} : {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(out.stdout)
 }

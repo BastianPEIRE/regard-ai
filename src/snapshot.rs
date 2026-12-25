@@ -1,0 +1,161 @@
+//! Snapshot de l'état du disque dans Git, sans toucher à la branche ni au staging.
+
+use std::{
+    fs::{self, File, FileTimes},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    process::{Child, ChildStdin, ChildStdout, Stdio},
+};
+
+use anyhow::{Context, Result, bail};
+
+use crate::git::{Repo, run, run_bytes};
+
+const REF_PREFIX: &str = "refs/regardcode/";
+const IGNORED_DIRS: [&str; 2] = ["node_modules", ".next"];
+/// Identité fixe : le snapshot doit marcher sans `user.name` configuré.
+const NAME: &str = "regardcode";
+const EMAIL: &str = "regardcode@localhost";
+
+/// Fichier d'un snapshot. Les sous-modules n'en font pas partie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Chemin relatif à la racine du dépôt.
+    pub path: String,
+    pub blob_oid: String,
+    pub is_symlink: bool,
+}
+
+/// Écrit l'état du disque dans un tree Git et renvoie son identifiant.
+pub fn write_tree(repo: &Repo) -> Result<String> {
+    let tmp = tempfile::Builder::new().prefix("index-").tempdir_in(repo.data_dir()?)?;
+    let index = tmp.path().join("index");
+    copy_index(repo, &index)?;
+
+    let git = || {
+        let mut cmd = repo.command();
+        cmd.env("GIT_INDEX_FILE", &index);
+        cmd
+    };
+    let excludes = IGNORED_DIRS.map(|dir| format!(":(exclude,glob)**/{dir}/**"));
+    run(git().args(["-c", "core.fsmonitor=false", "add", "-A", "--", "."]).args(excludes))
+        .context("le snapshot Git a échoué")?;
+    run(git().arg("write-tree"))
+}
+
+/// Part de l'index réel : un index vide perdrait les fichiers suivis mais listés
+/// dans `.gitignore`, et obligerait Git à relire tous les fichiers.
+fn copy_index(repo: &Repo, dest: &std::path::Path) -> Result<()> {
+    let source = repo.git_dir.join("index");
+    // Date lue avant la copie. Git s'en sert pour repérer les fichiers modifiés juste après
+    // l'écriture de l'index : une copie datée de maintenant lui ferait rater ces changements.
+    let modified = match fs::metadata(&source) {
+        Ok(meta) => meta.modified()?,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("impossible de lire l'index Git"),
+    };
+    fs::copy(&source, dest).context("impossible de copier l'index Git")?;
+    File::options().write(true).open(dest)?.set_times(FileTimes::new().set_modified(modified))?;
+    Ok(())
+}
+
+/// Commit pointé par HEAD, ou `None` si le dépôt n'a pas encore de commit.
+pub fn head_commit(repo: &Repo) -> Result<Option<String>> {
+    let out =
+        repo.command().args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).output()?;
+    Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
+
+/// Crée le commit du snapshot. Aucune ref n'est déplacée.
+pub fn commit_tree(repo: &Repo, tree: &str, parent: Option<&str>) -> Result<String> {
+    let mut cmd = repo.command();
+    cmd.args(["commit-tree", tree, "-m", "regardcode snapshot"])
+        .env("GIT_AUTHOR_NAME", NAME)
+        .env("GIT_AUTHOR_EMAIL", EMAIL)
+        .env("GIT_COMMITTER_NAME", NAME)
+        .env("GIT_COMMITTER_EMAIL", EMAIL);
+    if let Some(parent) = parent {
+        cmd.args(["-p", parent]);
+    }
+    run(&mut cmd)
+}
+
+/// Crée `refs/regardcode/<id>`. Échoue si la ref existe déjà.
+pub fn create_ref(repo: &Repo, id: i64, commit: &str) -> Result<()> {
+    run(repo.command().args(["update-ref", &format!("{REF_PREFIX}{id}"), commit, ""]))?;
+    Ok(())
+}
+
+pub fn delete_ref(repo: &Repo, id: i64) -> Result<()> {
+    run(repo.command().args(["update-ref", "-d", &format!("{REF_PREFIX}{id}")]))?;
+    Ok(())
+}
+
+/// Liste les fichiers d'un tree, sans `node_modules` ni `.next`, même s'ils sont suivis.
+pub fn list_files(repo: &Repo, tree: &str) -> Result<Vec<Entry>> {
+    let out = run_bytes(repo.command().args(["ls-tree", "-r", "-z", "--full-tree", tree]))?;
+    let mut entries = Vec::new();
+    for record in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        // "<mode> <type> <oid>\t<chemin>"
+        let parsed = record.split_once('\t').and_then(|(meta, path)| {
+            let mut meta = meta.split(' ');
+            Some((meta.next()?, meta.next()?, meta.next()?, path))
+        });
+        let Some((mode, kind, oid, path)) = parsed else {
+            bail!("ligne inattendue de git ls-tree : {record}");
+        };
+        if kind == "blob" && !path.split('/').any(|part| IGNORED_DIRS.contains(&part)) {
+            entries.push(Entry {
+                path: path.to_owned(),
+                blob_oid: oid.to_owned(),
+                is_symlink: mode == "120000",
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// Lit des blobs avec un seul processus `git cat-file --batch`.
+pub struct BlobReader {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl BlobReader {
+    pub fn new(repo: &Repo) -> Result<Self> {
+        let mut child = repo
+            .command()
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("impossible de lancer git cat-file")?;
+        let stdin = child.stdin.take().context("stdin de git cat-file absent")?;
+        let stdout = BufReader::new(child.stdout.take().context("stdout de git cat-file absent")?);
+        Ok(Self { child, stdin, stdout })
+    }
+
+    pub fn read(&mut self, oid: &str) -> Result<Vec<u8>> {
+        writeln!(self.stdin, "{oid}")?;
+        let mut header = String::new();
+        self.stdout.read_line(&mut header)?;
+        // "<oid> blob <taille>", ou "<oid> missing"
+        let size: usize = match header.trim_end().split(' ').collect::<Vec<_>>()[..] {
+            [_, "blob", size] => size.parse()?,
+            _ => bail!("blob {oid} illisible : {}", header.trim_end()),
+        };
+        // Le contenu est suivi d'un saut de ligne.
+        let mut content = vec![0; size + 1];
+        self.stdout.read_exact(&mut content)?;
+        content.pop();
+        Ok(content)
+    }
+}
+
+impl Drop for BlobReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
