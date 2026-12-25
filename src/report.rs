@@ -6,6 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::{
+    clean::Cleaned,
     diff::{self, Change, FileChange, SymbolChange},
     extract::Kind,
     fallow::{Finding, Findings, Report, Status},
@@ -39,6 +40,23 @@ pub fn render(conn: &Connection, id: i64, previous: Option<i64>) -> Result<Strin
 pub fn unchanged(previous: i64, fallow: Option<&Report>) -> String {
     let problem = fallow.map(|f| fallow_problem(f.status, f.message.as_deref()));
     format!("Aucun changement depuis l'analyse #{previous}.\n{}", problem.unwrap_or_default())
+}
+
+pub fn cleaned(cleaned: &Cleaned) -> String {
+    let ids = |ids: &[i64]| ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(", ");
+    let mut out = match cleaned.removed {
+        0 => "Aucune analyse à supprimer.\n".to_owned(),
+        1 => "1 analyse supprimée.\n".to_owned(),
+        n => format!("{n} analyses supprimées.\n"),
+    };
+    if !cleaned.kept.is_empty() {
+        out += &format!("Conservées : {}\n", ids(&cleaned.kept));
+    }
+    if !cleaned.kept_for_dead_code.is_empty() {
+        out +=
+            &format!("Dont, pour comparer le code mort : {}\n", ids(&cleaned.kept_for_dead_code));
+    }
+    out
 }
 
 fn header(analysis: &Analysis) -> String {

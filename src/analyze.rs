@@ -197,7 +197,7 @@ fn record(
 
 /// Supprime les refs sans analyse, laissées par un processus tué entre la création de la ref
 /// et le commit SQLite. Sans cela, l'identifiant réutilisé bloquerait l'analyse suivante.
-fn remove_orphan_refs(repo: &Repo, conn: &Connection) -> Result<()> {
+pub(crate) fn remove_orphan_refs(repo: &Repo, conn: &Connection) -> Result<()> {
     for id in snapshot::list_refs(repo)? {
         if !store::exists(conn, id)? {
             snapshot::delete_ref(repo, id)?;

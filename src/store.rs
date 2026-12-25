@@ -267,3 +267,42 @@ pub fn insert_file(
     ])?;
     Ok(())
 }
+
+/// Place d'une analyse dans l'historique de son worktree.
+pub struct Ranked {
+    pub id: i64,
+    /// 1 pour la plus récente.
+    pub position: i64,
+    /// Dernière analyse du worktree où Fallow a donné des résultats.
+    pub last_with_findings: bool,
+}
+
+pub fn rank(conn: &Connection) -> Result<Vec<Ranked>> {
+    let mut stmt = conn.prepare(
+        "SELECT id,
+                row_number() OVER (PARTITION BY worktree ORDER BY id DESC),
+                id IS max(CASE WHEN fallow_status IN ('ok', 'degraded') THEN id END)
+                      OVER (PARTITION BY worktree)
+         FROM analyses ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Ranked { id: row.get(0)?, position: row.get(1)?, last_with_findings: row.get(2)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Supprime aussi les fichiers et le code mort de l'analyse, par cascade.
+pub fn delete_analysis(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("DELETE FROM analyses WHERE id = ?")?.execute([id])?;
+    Ok(())
+}
+
+/// Supprime les versions de fichiers, et leurs symboles, qu'aucune analyse n'utilise plus.
+pub fn delete_unused_file_versions(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM file_versions WHERE NOT EXISTS
+         (SELECT 1 FROM analysis_files WHERE file_version_id = file_versions.id)",
+        [],
+    )?;
+    Ok(())
+}

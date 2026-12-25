@@ -8,12 +8,14 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use regardcode::{
     analyze::{self, Options, Outcome},
-    db,
+    clean, db,
     fallow::{DEFAULT_TIMEOUT_SECS, Fallow},
     git::Repo,
     lock::Lock,
     report,
 };
+
+use rusqlite::Connection;
 
 /// Suit les modifications faites par un LLM dans un dépôt Git.
 #[derive(Parser)]
@@ -42,6 +44,18 @@ enum Commands {
         #[command(flatten)]
         lock: LockArgs,
     },
+    /// Supprime les anciennes analyses et leurs refs, dans tous les worktrees.
+    ///
+    /// La dernière analyse où Fallow a donné des résultats est toujours gardée, pour pouvoir
+    /// comparer le code mort.
+    Clean {
+        /// Nombre d'analyses à garder par worktree.
+        #[arg(long, default_value_t = 1, value_name = "N",
+              value_parser = clap::value_parser!(u32).range(1..))]
+        keep: u32,
+        #[command(flatten)]
+        lock: LockArgs,
+    },
 }
 
 #[derive(Args)]
@@ -54,10 +68,7 @@ struct LockArgs {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Commands::Analyze { force, agent, session, fallow_timeout, lock } => {
-            let repo = Repo::discover(Path::new("."))?;
-            let data = repo.data_dir()?;
-            let _lock = Lock::acquire(&data.join("lock"), Duration::from_secs(lock.lock_timeout))?;
-            let mut conn = db::open(&data.join("regardcode.db"))?;
+            let (repo, _lock, mut conn) = open(&lock)?;
             let not_empty = |text: &String| !text.is_empty();
             let options = Options {
                 force,
@@ -78,7 +89,20 @@ fn main() -> Result<()> {
             };
             print(&text)
         }
+        Commands::Clean { keep, lock } => {
+            let (repo, _lock, mut conn) = open(&lock)?;
+            print(&report::cleaned(&clean::run(&repo, &mut conn, keep)?))
+        }
     }
+}
+
+/// Ouvre le dépôt courant et sa base, en prenant d'abord le verrou.
+fn open(args: &LockArgs) -> Result<(Repo, Lock, Connection)> {
+    let repo = Repo::discover(Path::new("."))?;
+    let data = repo.data_dir()?;
+    let lock = Lock::acquire(&data.join("lock"), Duration::from_secs(args.lock_timeout))?;
+    let conn = db::open(&data.join("regardcode.db"))?;
+    Ok((repo, lock, conn))
 }
 
 /// Un lecteur qui ferme tôt, comme `head`, n'est pas une erreur.

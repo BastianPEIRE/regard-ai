@@ -1,4 +1,5 @@
 pub mod analyze;
+pub mod clean;
 pub mod db;
 pub mod diff;
 pub mod extract;
