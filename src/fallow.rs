@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::git::INHERITED_ENV;
+use crate::{git::INHERITED_ENV, integrate::opencode};
 
 /// Seule version acceptée : le format de sortie change d'une version majeure à l'autre.
 pub const FALLOW_VERSION: &str = "4.0.1";
@@ -180,7 +180,7 @@ impl Fallow {
                 "corrige l'erreur, puis vérifie avec `fallow dead-code`",
             );
         }
-        match json.as_ref().and_then(read_report) {
+        match json.as_ref().and_then(|json| read_report(json, root)) {
             Some((findings, causes)) => Report {
                 version,
                 status: if causes.is_empty() { Status::Ok } else { Status::Degraded },
@@ -196,7 +196,7 @@ impl Fallow {
 }
 
 /// Lit les findings et les causes de dégradation. `None` si le format est inattendu.
-fn read_report(json: &Value) -> Option<(Findings, Vec<String>)> {
+fn read_report(json: &Value, root: &Path) -> Option<(Findings, Vec<String>)> {
     if json.get("kind")?.as_str()? != "dead-code" {
         return None;
     }
@@ -211,6 +211,12 @@ fn read_report(json: &Value) -> Option<(Findings, Vec<String>)> {
         .into_iter()
         .flatten()
         .filter(|diagnostic| diagnostic["degrades_analysis"] == true)
+        // Notre plugin ne doit pas rendre douteux le code mort du projet.
+        .filter(|diagnostic| {
+            let skipped =
+                diagnostic["kind"] == "skipped-source-dotdir" && diagnostic["path"] == ".opencode";
+            !(skipped && opencode::is_only_plugin(root))
+        })
         .map(explain_degradation)
         .collect();
     Some((findings, causes))

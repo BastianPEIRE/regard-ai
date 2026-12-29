@@ -209,3 +209,23 @@ fn shows_dead_code_changes_only() {
     let text = claude(&test, "s1", None);
     assert!(text.contains("Code mort : non vérifié, Fallow a échoué"), "{text}");
 }
+
+/// Un nouveau message arrive pendant l'analyse finale : le travail n'a pas été interrompu.
+#[test]
+fn waits_for_the_final_analysis_of_the_previous_work() {
+    let test = sample();
+    claude(&test, "s1", Some("t1"));
+    let lock = fs::File::open(test.root.join(".git/regardcode/lock")).unwrap();
+    lock.lock().unwrap();
+    let working = test.root.join(".git/regardcode/working");
+    let work = fs::read_dir(&working).unwrap().next().unwrap().unwrap().path();
+    std::thread::scope(|scope| {
+        let next = scope.spawn(|| claude(&test, "s1", Some("t2")));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Fin de l'analyse finale, puis une modification de l'utilisateur.
+        fs::remove_file(&work).unwrap();
+        test.write("a.ts", "export function a() { return 2; }");
+        drop(lock);
+        assert!(next.join().unwrap().contains("changements faits avant ce travail"));
+    });
+}

@@ -73,6 +73,8 @@ fn analyze(repo: &Repo, hook: &Hook, mut options: Options) -> Result<Option<Stri
         return Ok(None);
     }
     let agent = options.agent.take().unwrap_or_else(|| hook.tool.agent().to_owned());
+    // Le verrou vient d'abord : l'analyse finale du travail précédent peut être en cours.
+    let opened = db::open_repo(repo, hook.lock_timeout);
     let work = options.session.as_ref().map(|session| Work::new(repo, &agent, session));
     let phase = match &work {
         _ if !hook.before => Phase::After,
@@ -86,14 +88,14 @@ fn analyze(repo: &Repo, hook: &Hook, mut options: Options) -> Result<Option<Stri
                 }
                 Some(_) => Phase::Interrupted,
             };
-            // Avant l'analyse : même si elle échoue, le travail commence.
+            // Même si l'analyse échoue, le travail commence.
             work.start(hook.turn.as_deref())?;
             phase
         }
     };
     options.agent = Some(phase.agent(&agent));
 
-    let (_lock, mut conn, _) = db::open_repo(repo, hook.lock_timeout)?;
+    let (_lock, mut conn, _) = opened?;
     let outcome = analyze::run(repo, &mut conn, &options)?;
     if let (Phase::After, Some(work)) = (phase, &work) {
         work.finish()?;

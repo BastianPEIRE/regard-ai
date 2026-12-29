@@ -65,7 +65,7 @@ fn installs_claude_and_runs_the_first_analysis() {
     assert!(text.contains("Créés     : .claude/settings.json, CLAUDE.md\n"), "{text}");
     assert!(text.contains("Analyse #1 enregistrée."), "{text}");
     assert!(text.contains("regardcode export --format md"), "{text}");
-    assert!(text.contains("Ouvre une nouvelle session de Claude Code"), "{text}");
+    assert!(text.contains("Ouvre une nouvelle session dans Claude Code"), "{text}");
     let hooks = &settings(&test)["hooks"];
     for (event, before) in [("UserPromptSubmit", true), ("Stop", false)] {
         let command = hooks[event][0]["hooks"][0]["command"].as_str().unwrap();
@@ -311,4 +311,86 @@ fn data_removal_needs_a_clear_yes() {
     };
     assert!(ask("o\n") && ask("Oui\n"));
     assert!(!ask("\n") && !ask("n\n") && !ask(""));
+}
+
+const PLUGIN: &str = ".opencode/plugins/regardcode";
+
+#[test]
+fn installs_the_opencode_plugin() {
+    let test = repo();
+    test.write(".opencode/plugins/mine.js", "export default {}\n");
+    let before = tree(&test);
+    let text = ok(&test, &["init", "--tools", "opencode"]);
+    assert!(text.contains("dans OpenCode pour"), "{text}");
+    for file in ["index.js", "rpc.js", "tui.js"] {
+        let content = read(&test, &format!("{PLUGIN}/{file}"));
+        assert!(content.starts_with("// Généré par `regardcode init`"));
+    }
+    assert!(has_block(&test, "AGENTS.md") && !test.root.join("CLAUDE.md").exists());
+    // Une ancienne version est mise à jour.
+    test.write(&format!("{PLUGIN}/tui.js"), "// Généré par `regardcode init`\nancien\n");
+    let text = ok(&test, &["init", "--tools", "opencode"]);
+    assert!(text.starts_with("Modifiés  : .opencode/plugins/regardcode/tui.js\n"), "{text}");
+    ok(&test, &["deinit"]);
+    assert_eq!(tree(&test), before);
+}
+
+#[test]
+fn never_replaces_a_plugin_it_did_not_write() {
+    let test = repo();
+    test.write(&format!("{PLUGIN}/index.js"), "// à moi\n");
+    // Rien n'est écrit, pas même la partie Claude Code.
+    let error = refused(&test, &["init", "--tools", "claude,opencode"]);
+    assert!(error.contains("ne vient pas de regardcode"), "{error}");
+    ok(&test, &["deinit"]);
+    assert_eq!(read(&test, &format!("{PLUGIN}/index.js")), "// à moi\n");
+}
+
+#[test]
+fn both_tools_share_the_instructions() {
+    let test = repo();
+    let text = ok(&test, &["init", "--tools", "claude,opencode"]);
+    assert!(text.contains("dans Claude Code et OpenCode"), "{text}");
+    assert!(has_block(&test, "AGENTS.md") && !test.root.join("CLAUDE.md").exists());
+
+    ok(&test, &["deinit", "--tools", "opencode"]);
+    assert!(!test.root.join(".opencode").exists());
+    assert!(test.root.join(".claude/settings.json").exists() && has_block(&test, "AGENTS.md"));
+    ok(&test, &["deinit", "--tools", "claude"]);
+    assert_eq!(tree(&test), [("a.ts".to_owned(), "export const a = 1;\n".to_owned())]);
+
+    // OpenCode sait lire `CLAUDE.md` seul.
+    test.write("CLAUDE.md", "x\n");
+    ok(&test, &["init", "--tools", "claude"]);
+    ok(&test, &["init", "--tools", "opencode"]);
+    assert!(has_block(&test, "CLAUDE.md") && !test.root.join("AGENTS.md").exists());
+
+    // Deux fichiers distincts : un bloc dans chacun, puis un seul pour l'outil restant.
+    test.write("AGENTS.md", "y\n");
+    ok(&test, &["init", "--tools", "claude,opencode"]);
+    assert!(has_block(&test, "CLAUDE.md") && has_block(&test, "AGENTS.md"));
+    ok(&test, &["deinit", "--tools", "claude"]);
+    assert!(!has_block(&test, "CLAUDE.md") && has_block(&test, "AGENTS.md"));
+}
+
+/// Fallow ne lit pas les dossiers cachés, et se dit dégradé s'ils contiennent du code.
+#[test]
+fn the_plugin_does_not_degrade_fallow() {
+    let test = repo();
+    let degraded = |test: &TestRepo| {
+        let args = ["analyze", "--force"];
+        ok(test, &args).contains("mode dégradé")
+    };
+    test.fake(
+        "output",
+        r#"{"kind":"dead-code","findings":[],"workspace_diagnostics":[{"path":".opencode",
+            "kind":"skipped-source-dotdir","degrades_analysis":true,"message":"x"}]}"#,
+    );
+    test.write(".opencode/opencode.json", "{}");
+    test.write(".opencode/node_modules/x/index.js", "");
+    ok(&test, &["init", "--tools", "opencode"]);
+    assert!(!degraded(&test));
+    // Le plugin de l'utilisateur peut importer du code du projet.
+    test.write(".opencode/plugins/mine.ts", "import '../../a'");
+    assert!(degraded(&test));
 }

@@ -123,8 +123,8 @@ pub fn init(
     out += &format!(
         "\nDécrire le dépôt pour un LLM : regardcode export --format md [chemins]\n\
          Tout retirer : regardcode deinit\n\
-         Ouvre une nouvelle session de {} pour tout prendre en compte.\n",
-        names.join(" et de ")
+         Ouvre une nouvelle session dans {} pour tout prendre en compte.\n",
+        names.join(" et ")
     );
     Ok(out)
 }

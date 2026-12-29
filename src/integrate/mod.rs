@@ -5,8 +5,9 @@
 mod claude;
 mod files;
 mod instructions;
+pub(crate) mod opencode;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +52,7 @@ pub fn install(repo: &Repo, tools: &[Tool]) -> Result<Vec<Edit>> {
             integrated.push(tool);
             edits.extend(match tool {
                 Tool::Claude => vec![claude::install(&root)?],
-                Tool::Opencode => bail!("OpenCode n'est pas encore pris en charge"),
+                Tool::Opencode => opencode::install(&root)?,
             });
         } else if installed(&root, tool) {
             integrated.push(tool);
@@ -70,7 +71,7 @@ pub fn remove(repo: &Repo, tools: &[Tool]) -> Result<Vec<Edit>> {
         if tools.contains(&tool) {
             edits.extend(match tool {
                 Tool::Claude => vec![claude::remove(&root)?],
-                Tool::Opencode => Vec::new(),
+                Tool::Opencode => opencode::remove(&root)?,
             });
         } else if installed(&root, tool) {
             integrated.push(tool);
@@ -83,7 +84,7 @@ pub fn remove(repo: &Repo, tools: &[Tool]) -> Result<Vec<Edit>> {
 fn installed(root: &Root, tool: Tool) -> bool {
     match tool {
         Tool::Claude => claude::installed(root),
-        Tool::Opencode => false,
+        Tool::Opencode => opencode::installed(root),
     }
 }
 
