@@ -339,7 +339,7 @@ fn finding_line(sign: char, finding: &Finding, with_line: bool) -> String {
 }
 
 /// Explique pourquoi Fallow n'a pas pu tout vérifier, et comment corriger.
-fn fallow_problem(status: Status, message: Option<&str>) -> String {
+pub(crate) fn fallow_problem(status: Status, message: Option<&str>) -> String {
     let title = match status {
         Status::Ok => return String::new(),
         Status::Degraded => "Fallow est en mode dégradé, ses résultats peuvent être faux.",
