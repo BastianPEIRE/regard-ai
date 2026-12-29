@@ -6,6 +6,8 @@ pub mod export;
 pub mod extract;
 pub mod fallow;
 pub mod git;
+pub mod hook;
+pub mod integrate;
 pub mod lock;
 pub mod report;
 pub mod snapshot;

@@ -6,10 +6,12 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::{
+    analyze::Recorded,
     clean::Cleaned,
     diff::{self, Change, FileChange, SymbolChange},
     extract::Kind,
     fallow::{Finding, Findings, Report, Status},
+    hook::Phase,
     store::{self, Analysis, Files},
 };
 
@@ -34,6 +36,110 @@ pub fn render(conn: &Connection, id: i64, previous: Option<i64>) -> Result<Strin
     out.push_str(&dead_code(conn, &analysis, previous)?);
     out.push_str(&warnings(&files));
     Ok(out)
+}
+
+/// Symboles nommés pour chaque fichier d'un résumé.
+const SUMMARY_SYMBOLS: usize = 5;
+const SUMMARY_WIDTH: usize = 160;
+
+/// Résumé de quelques lignes pour un hook, ou `None` si rien d'utile n'a changé.
+pub fn summary(
+    conn: &Connection,
+    recorded: &Recorded,
+    phase: Phase,
+    max_files: usize,
+) -> Result<Option<String>> {
+    let Some(previous) = recorded.previous else {
+        return Ok(Some(format!("première analyse, #{}", recorded.id)));
+    };
+    let files = diff::analyses(conn, previous, recorded.id)?;
+    let dead_code = dead_code_totals(conn, recorded.id)?;
+    if files.is_empty() && dead_code.is_none() {
+        return Ok(None);
+    }
+    let title = match phase {
+        Phase::Before => "changements faits avant ce travail, ",
+        Phase::Interrupted => "travail interrompu, ",
+        Phase::After => "",
+    };
+    let mut lines = vec![format!("{title}analyse #{} : {}", recorded.id, file_totals(&files))];
+    // Le détail de ses propres modifications n'apprend rien à l'utilisateur.
+    if phase != Phase::Before {
+        lines.extend(files.iter().take(max_files).map(summary_file));
+        if files.len() > max_files {
+            lines.push(format!("… et encore {}", plural(files.len() - max_files, "fichier")));
+        }
+        lines.extend(dead_code);
+        lines.push("Détails : regardcode export --format md --changes".to_owned());
+    }
+    Ok(Some(lines.iter().map(|line| clip(line)).collect::<Vec<_>>().join("\n")))
+}
+
+/// "2 fichiers modifiés, 1 ajouté", sans les totaux nuls.
+fn file_totals(files: &[FileChange]) -> String {
+    let count = |change| files.iter().filter(|file| file.change == change).count();
+    let totals = [
+        (count(Change::Modified), "modifié"),
+        (count(Change::Added), "ajouté"),
+        (count(Change::Removed), "supprimé"),
+    ];
+    let mut out = String::new();
+    for (count, verb) in totals.into_iter().filter(|(count, _)| *count > 0) {
+        let s = if count > 1 { "s" } else { "" };
+        out += &match out.is_empty() {
+            true => format!("{count} fichier{s} {verb}{s}"),
+            false => format!(", {count} {verb}{s}"),
+        };
+    }
+    if out.is_empty() { "aucun fichier changé".to_owned() } else { out }
+}
+
+fn summary_file(file: &FileChange) -> String {
+    let mut out = format!("{} {}", file.change.sign(), file.path);
+    if file.parse_error.is_some() {
+        out += " (ne parse pas)";
+    }
+    let mut symbols: Vec<_> = file
+        .symbols
+        .iter()
+        .take(SUMMARY_SYMBOLS)
+        .map(|s| {
+            let name = &s.symbol.qualified_name;
+            format!("{} {} {name}", s.change.sign(), kind_name(s.symbol.kind))
+        })
+        .collect();
+    if file.symbols.len() > SUMMARY_SYMBOLS {
+        symbols.push(format!("… {} de plus", file.symbols.len() - SUMMARY_SYMBOLS));
+    }
+    if !symbols.is_empty() {
+        out += &format!(" : {}", symbols.join(", "));
+    }
+    out
+}
+
+/// `None` si le code mort n'a pas changé. Une analyse sans résultat n'est signalée que pour
+/// une erreur : l'absence de Fallow est déjà dite par `init` et `analyze`.
+fn dead_code_totals(conn: &Connection, id: i64) -> Result<Option<String>> {
+    let analysis = store::analysis(conn, id)?;
+    if !analysis.fallow_status.has_findings() {
+        let failed = analysis.fallow_status == Status::Error;
+        return Ok(failed.then(|| "Code mort : non vérifié, Fallow a échoué".to_owned()));
+    }
+    let Some(base) = store::previous_with_findings(conn, &analysis)? else { return Ok(None) };
+    let (before, current) = (store::findings(conn, base.id)?, store::findings(conn, id)?);
+    let appeared = diff::missing_findings(&current, &before).len();
+    let gone = diff::missing_findings(&before, &current).len();
+    Ok((appeared + gone > 0).then(|| format!("Code mort : +{appeared} apparus, -{gone} disparus")))
+}
+
+/// Une ligne courte, sans caractère de contrôle venu d'un nom de fichier.
+pub(crate) fn clip(line: &str) -> String {
+    let mut chars = line.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let mut out: String = chars.by_ref().take(SUMMARY_WIDTH).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 /// Rien n'a été enregistré. `fallow` est le nouveau rapport, si Fallow a été relancé.
@@ -110,14 +216,18 @@ fn changes(files: &[FileChange]) -> String {
     out
 }
 
-fn symbol_line(change: &SymbolChange) -> String {
-    let symbol = &change.symbol;
-    let kind = match symbol.kind {
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
         Kind::Class => "classe",
         Kind::Function => "fonction",
         Kind::Method => "méthode",
         Kind::Constant => "constante",
-    };
+    }
+}
+
+fn symbol_line(change: &SymbolChange) -> String {
+    let symbol = &change.symbol;
+    let kind = kind_name(symbol.kind);
     let detail = change.detail().map(|detail| format!(" ({detail})")).unwrap_or_default();
     // Les lignes d'un symbole supprimé n'existent plus.
     let lines = match change.change {

@@ -167,12 +167,12 @@ fn split(path: &str) -> (&str, &str) {
 /// fichiers à côté d'une base en mode WAL.
 fn open_copy(repo: &Repo, timeout: Duration) -> Result<(tempfile::TempDir, Connection)> {
     let data = repo.data_path();
-    let source = data.join("regardcode.db");
+    let source = data.join(db::DB_FILE);
     if !source.exists() {
         bail!(NO_ANALYSIS);
     }
     let tmp = tempfile::tempdir()?;
-    let copy = tmp.path().join("regardcode.db");
+    let copy = tmp.path().join(db::DB_FILE);
     // Le verrou garantit que la base et son WAL sont copiés dans le même état.
     let lock = Lock::acquire_shared(&data.join("lock"), timeout)?;
     snapshot::copy_content(&source, &copy).context("impossible de copier la base")?;
