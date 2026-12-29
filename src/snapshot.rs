@@ -159,6 +159,23 @@ fn copy_index(repo: &Repo, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Fichiers non suivis dont le nom évoque un secret : la prochaine analyse les copiera.
+pub fn untracked_secrets(repo: &Repo) -> Result<Vec<String>> {
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let out = run_bytes(repo.command().args(args))?;
+    let paths = out.split(|&b| b == 0).map(String::from_utf8_lossy);
+    Ok(paths.filter(|path| looks_secret(path)).map(|path| path.into_owned()).collect())
+}
+
+fn looks_secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let example = [".example", ".sample", ".template"].iter().any(|end| name.ends_with(end));
+    let env = name == ".env" || name.starts_with(".env.");
+    let known = [".npmrc", ".netrc", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa"];
+    let key = [".pem", ".key", ".p12", ".pfx"].iter().any(|end| name.ends_with(end));
+    (env && !example) || known.contains(&name) || key
+}
+
 /// Commit pointé par HEAD, ou `None` si le dépôt n'a pas encore de commit.
 pub fn head_commit(repo: &Repo) -> Result<Option<String>> {
     let out =
@@ -189,6 +206,15 @@ pub fn create_ref(repo: &Repo, id: i64, commit: &str) -> Result<()> {
 pub fn delete_ref(repo: &Repo, id: i64) -> Result<()> {
     run(repo.command().args(["update-ref", "-d", &format!("{REF_PREFIX}{id}")]))?;
     Ok(())
+}
+
+/// Supprime toutes les refs de RegardCode, même au nom inattendu. Renvoie leur nombre.
+pub fn delete_all_refs(repo: &Repo) -> Result<usize> {
+    let out = run(repo.command().args(["for-each-ref", "--format=%(refname)", REF_PREFIX]))?;
+    for name in out.lines() {
+        run(repo.command().args(["update-ref", "--no-deref", "-d", name]))?;
+    }
+    Ok(out.lines().count())
 }
 
 /// Identifiants des refs `refs/regardcode/<id>` existantes.

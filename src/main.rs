@@ -1,5 +1,5 @@
 use std::{
-    io::{self, ErrorKind, Write},
+    io::{self, BufReader, ErrorKind, IsTerminal, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,6 +13,9 @@ use regardcode::{
     export,
     fallow::{DEFAULT_TIMEOUT_SECS, Fallow},
     git::Repo,
+    hook::{self, Hook},
+    init::{self, Terminal},
+    integrate::Tool,
     lock::Lock,
     report,
 };
@@ -29,6 +32,30 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Suit le travail de Claude Code ou d'OpenCode dans ce dépôt, et lance une analyse.
+    ///
+    /// Peut être relancé sans risque. Sans `--tools`, pose la question, ou prend le choix par
+    /// défaut s'il n'y a pas de terminal interactif.
+    Init {
+        #[arg(long, value_enum, value_delimiter = ',', value_name = "OUTILS")]
+        tools: Option<Vec<Tool>>,
+        #[command(flatten)]
+        lock: LockArgs,
+    },
+    /// Retire de ce dépôt ce que `init` a ajouté.
+    Deinit {
+        /// Seulement ces outils. Tous par défaut.
+        #[arg(long, value_enum, value_delimiter = ',', value_name = "OUTILS")]
+        tools: Option<Vec<Tool>>,
+        /// Supprime aussi toutes les analyses : base, copies et refs.
+        #[arg(long, conflicts_with = "tools")]
+        data: bool,
+        /// Avec `--data` : ne demande pas de confirmation.
+        #[arg(long, requires = "data")]
+        yes: bool,
+        #[command(flatten)]
+        lock: LockArgs,
+    },
     /// Analyse le dépôt courant et affiche les changements depuis la dernière analyse.
     Analyze {
         /// Analyse même si rien n'a changé.
@@ -43,6 +70,13 @@ enum Commands {
         /// Temps maximal accordé à Fallow, en secondes.
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_name = "SECONDES")]
         fallow_timeout: u64,
+        /// Lancé par un hook de cet outil : résumé court, rien s'il n'y a pas de changement,
+        /// et jamais d'échec.
+        #[arg(long, value_enum, value_name = "OUTIL")]
+        hook: Option<Tool>,
+        /// Avec `--hook` : l'agent n'a pas encore travaillé.
+        #[arg(long, requires = "hook")]
+        before: bool,
         #[command(flatten)]
         lock: LockArgs,
     },
@@ -90,10 +124,34 @@ struct LockArgs {
     lock_timeout: u64,
 }
 
+impl LockArgs {
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.lock_timeout)
+    }
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Commands::Analyze { force, agent, session, fallow_timeout, lock } => {
-            let (repo, _lock, mut conn) = open(&lock)?;
+        Commands::Init { tools, lock } => {
+            let repo = Repo::discover(Path::new("."))?;
+            let tools = with_terminal(|terminal| init::choose(tools, terminal))?;
+            let notice = |text: &str| {
+                let _ = print(text);
+            };
+            print(&init::init(&repo, &tools, &Options::default(), lock.timeout(), notice)?)
+        }
+        Commands::Deinit { tools, data, yes, lock } => {
+            let repo = Repo::discover(Path::new("."))?;
+            if data && !with_terminal(|terminal| init::confirm_data_removal(yes, terminal))? {
+                return print("Annulé, rien n'a été modifié.\n");
+            }
+            print(&init::deinit(&repo, tools.as_deref().unwrap_or(&Tool::ALL))?)?;
+            if data {
+                print(&init::remove_data(&repo, lock.timeout())?)?;
+            }
+            Ok(())
+        }
+        Commands::Analyze { force, agent, session, fallow_timeout, hook, before, lock } => {
             let not_empty = |text: &String| !text.is_empty();
             let options = Options {
                 force,
@@ -104,6 +162,17 @@ fn main() -> Result<()> {
                     ..Fallow::default()
                 },
             };
+            if let Some(tool) = hook {
+                let turn = match (tool, before) {
+                    (Tool::Claude, true) => hook::claude_turn(),
+                    _ => None,
+                };
+                let hook = Hook { tool, before, turn, lock_timeout: lock.timeout() };
+                // Hors d'un dépôt, il n'y a rien à suivre.
+                let Ok(repo) = Repo::discover(Path::new(".")) else { return Ok(()) };
+                return print(&hook::run(&repo, &hook, options));
+            }
+            let (repo, _lock, mut conn) = open(&lock)?;
             let text = match analyze::run(&repo, &mut conn, &options)? {
                 Outcome::Unchanged { previous, fallow } => {
                     report::unchanged(previous, fallow.as_ref())
@@ -120,12 +189,8 @@ fn main() -> Result<()> {
         }
         Commands::Export { format, paths, changes, dead_code, lock } => {
             let repo = Repo::discover(Path::new("."))?;
-            let options = export::Options {
-                paths,
-                changes,
-                dead_code,
-                lock_timeout: Duration::from_secs(lock.lock_timeout),
-            };
+            let options =
+                export::Options { paths, changes, dead_code, lock_timeout: lock.timeout() };
             let export = export::load(&repo, &options)?;
             if let Some(warning) = export::markdown::stale_warning(&export) {
                 eprintln!("{warning}");
@@ -138,12 +203,19 @@ fn main() -> Result<()> {
     }
 }
 
+/// Les questions vont sur stderr : stdout peut être redirigé.
+fn with_terminal<T>(ask: impl FnOnce(Terminal) -> Result<T>) -> Result<T> {
+    let (stdin, mut stderr) = (io::stdin(), io::stderr());
+    match stdin.is_terminal() && stderr.is_terminal() {
+        true => ask(Some((&mut BufReader::new(stdin), &mut stderr))),
+        false => ask(None),
+    }
+}
+
 /// Ouvre le dépôt courant et sa base, en prenant d'abord le verrou.
 fn open(args: &LockArgs) -> Result<(Repo, Lock, Connection)> {
     let repo = Repo::discover(Path::new("."))?;
-    let data = repo.data_dir()?;
-    let lock = Lock::acquire(&data.join("lock"), Duration::from_secs(args.lock_timeout))?;
-    let (conn, migrated) = db::open(&data.join("regardcode.db"))?;
+    let (lock, conn, migrated) = db::open_repo(&repo, args.timeout())?;
     if let Some(Migrated { from, backup }) = migrated {
         eprintln!(
             "Base mise à jour du schéma {from} au schéma {SCHEMA_VERSION}. Copie de l'ancienne : {}",

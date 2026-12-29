@@ -2,8 +2,9 @@
 
 use std::{
     fs,
+    io::{Seek, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use regardcode::{analyze::Options, fallow::Fallow};
@@ -80,9 +81,31 @@ pub fn options() -> Options {
 }
 
 pub fn regardcode(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args).output().unwrap()
+}
+
+/// `HOME` est un dossier vide, voisin du dépôt : les tests ne lisent ni n'écrivent la
+/// configuration de la machine.
+pub fn command(dir: &Path, args: &[&str]) -> Command {
     let path = format!("{}:{}", fixtures().display(), std::env::var("PATH").unwrap());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_regardcode"));
-    isolated(cmd.current_dir(dir).args(args).env("PATH", path)).output().unwrap()
+    isolated(cmd.current_dir(dir).args(args).env("PATH", path))
+        .env("HOME", dir.with_file_name("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::null());
+    cmd
+}
+
+/// Comme [`regardcode`], avec `input` sur stdin.
+pub fn regardcode_with(dir: &Path, args: &[&str], input: &str) -> Output {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(input.as_bytes()).unwrap();
+    file.rewind().unwrap();
+    command(dir, args).stdin(file).output().unwrap()
+}
+
+pub fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 pub fn stderr(out: &Output) -> String {

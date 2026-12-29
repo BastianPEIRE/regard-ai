@@ -9,6 +9,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
+use crate::{git::Repo, lock::Lock};
+
+/// Nom de la base dans le dossier de RegardCode.
+pub const DB_FILE: &str = "regardcode.db";
 pub const SCHEMA_VERSION: i64 = 2;
 /// Schéma actuel, pour une base neuve.
 const SCHEMA: &str = include_str!("schema.sql");
@@ -21,6 +25,14 @@ pub struct Migrated {
     pub from: i64,
     /// Copie de la base avant la migration.
     pub backup: PathBuf,
+}
+
+/// Prend le verrou du dépôt, puis ouvre sa base. Le verrou est tenu tant qu'il existe.
+pub fn open_repo(repo: &Repo, timeout: Duration) -> Result<(Lock, Connection, Option<Migrated>)> {
+    let data = repo.data_dir()?;
+    let lock = Lock::acquire(&data.join("lock"), timeout)?;
+    let (conn, migrated) = open(&data.join(DB_FILE))?;
+    Ok((lock, conn, migrated))
 }
 
 /// Ouvre la base, en la créant ou en la mettant à jour si besoin.
